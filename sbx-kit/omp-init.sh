@@ -178,6 +178,77 @@ case "$MCP_GATEWAY_OPT" in
     ;;
 esac
 
+# ── oMLX on the host (opt-in) ───────────────────────────────────────────────
+# A project opts in with OMP_SBX_OMLX=1 in its .env. The extension registers an
+# `omlx` provider and discovers whatever models the host's oMLX serves.
+#
+# The sbx proxy reaches the host's loopback through host.docker.internal, so
+# oMLX can keep its default 127.0.0.1 bind. The proxy checks that traffic
+# against a `localhost:<port>` rule: spec.yaml allows 8000, oMLX's default, and
+# any other port needs `sbx policy allow network localhost:<port>` on the host.
+OMLX_OPT=""
+if [ -f "$WORKSPACE_ENV" ]; then
+  OMLX_OPT="$(env_value OMP_SBX_OMLX "$WORKSPACE_ENV")"
+fi
+
+case "$OMLX_OPT" in
+  1|true|on|yes)
+    OMLX_PORT="$(env_value OMP_SBX_OMLX_PORT "$WORKSPACE_ENV")"
+    OMLX_PORT="${OMLX_PORT:-8000}"
+    export OMP_SBX_OMLX_BASE_URL="http://host.docker.internal:${OMLX_PORT}/v1"
+    # Only needed when oMLX has an API key set. The extension names this
+    # variable rather than holding the key.
+    OMLX_KEY="$(env_value OMP_SBX_OMLX_API_KEY "$WORKSPACE_ENV")"
+    if [ -n "$OMLX_KEY" ]; then
+      export OMLX_API_KEY="$OMLX_KEY"
+    fi
+
+    OMLX_EXTENSION="/opt/omp-sbx/extensions/omlx-provider.ts"
+    if [ -f "$OMLX_EXTENSION" ]; then
+      OMP_ARGS+=(--extension "$OMLX_EXTENSION")
+    fi
+
+    # omp caches a discovered model list for 24 hours, so a model added to oMLX
+    # since would stay invisible for a day. The row is this provider's alone,
+    # and a local listing is cheap, so drop it and rediscover on every launch.
+    # A schema change in a later omp just makes this a no-op.
+    if command -v sqlite3 >/dev/null 2>&1 && [ -f "$HOME/.omp/agent/models.db" ]; then
+      sqlite3 -cmd '.timeout 2000' "$HOME/.omp/agent/models.db" \
+        "DELETE FROM model_cache WHERE provider_id = 'omlx'" >/dev/null 2>&1 || true
+    fi
+
+    # Name the likely cause up front: a failed discovery only shows up later as
+    # an empty provider in /model, with nothing saying why.
+    OMLX_PROBE="$(curl -s -m 5 -o /dev/null -w '%{http_code}' \
+      ${OMLX_API_KEY:+-H "Authorization: Bearer $OMLX_API_KEY"} \
+      "$OMP_SBX_OMLX_BASE_URL/models" 2>/dev/null || true)"
+    OMLX_PROBLEM=""
+    case "$OMLX_PROBE" in
+      200) ;;
+      401)
+        if [ -n "${OMLX_API_KEY:-}" ]; then
+          OMLX_PROBLEM="oMLX on port $OMLX_PORT rejected OMP_SBX_OMLX_API_KEY from .env."
+        else
+          OMLX_PROBLEM="oMLX on port $OMLX_PORT wants an API key. Set OMP_SBX_OMLX_API_KEY in .env."
+        fi ;;
+      403)
+        OMLX_PROBLEM="the sbx network policy blocks port $OMLX_PORT. On the host, run:
+omp-sbx:   sbx policy allow network localhost:$OMLX_PORT" ;;
+      *)
+        OMLX_PROBLEM="no oMLX answering on the host's port $OMLX_PORT (HTTP ${OMLX_PROBE:-none}).
+omp-sbx: Start it on the host with 'omlx start' or the menu bar app." ;;
+    esac
+    if [ -n "$OMLX_PROBLEM" ]; then
+      echo "omp-sbx: OMP_SBX_OMLX is set, but $OMLX_PROBLEM" >&2
+      # Same reasoning as the Bedrock check above: pause only with a tty.
+      if [ -t 0 ]; then
+        echo "omp-sbx: press Enter to continue without oMLX, or Ctrl-C to stop here." >&2
+        read -r _ < /dev/tty || true
+      fi
+    fi
+    ;;
+esac
+
 # The startup hook turns this path into a symlink to the host workspace, so
 # enter it here rather than declaring it as the image WORKDIR - sbx's own
 # setup execs run before the hook and would fail on a moving path.

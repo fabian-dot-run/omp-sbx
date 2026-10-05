@@ -63,6 +63,7 @@ omp "fix the bug"      # one-shot prompt
 | Bedrock auth | `sbx-kit/omp-init.sh` | Opt-in AWS SSO profile with browserless renewal - see [Amazon Bedrock](#amazon-bedrock-aws-sso) |
 | Bedrock login | `omp-sbx-aws-login` | Host-side SSO login, shared with every sandbox via `~/.omp/aws-sso-cache` |
 | SSO nudge | `sbx-kit/extensions/aws-sso-nudge.ts` | omp extension: warns before the SSO login lapses, adds `/aws-login` |
+| oMLX provider | `sbx-kit/extensions/omlx-provider.ts` | Opt-in `omlx` provider for the host's local MLX models - see [Local models (oMLX)](#local-models-on-the-host-omlx) |
 
 ### Config sharing
 
@@ -251,6 +252,54 @@ store in favor of its own bundle, which the sbx TLS proxy would otherwise break.
 
 Adding a region means adding its `bedrock-runtime`, `oidc`, `portal.sso`, and
 `sts` hosts to the network allow-list in `sbx-kit/spec.yaml`.
+
+### Local models on the host (oMLX)
+
+Off by default. A project turns it on with one line in its `.env`:
+
+```bash
+OMP_SBX_OMLX=1
+OMP_SBX_OMLX_PORT=8000           # optional, oMLX's default
+OMP_SBX_OMLX_API_KEY=...         # only if oMLX has an API key set
+```
+
+[oMLX](https://github.com/jundot/omlx) runs on the host, where the Apple
+Silicon GPU is - the sandbox only talks to it. Start it there as usual
+(`omlx start` or the menu bar app); it can keep its default `127.0.0.1` bind,
+because the sbx proxy reaches the host's loopback for the sandbox.
+
+Inside the session the models show up under the `omlx` provider in `/model`
+(selected as `omlx/<model-id>`). The list is
+discovered from oMLX at every launch, so a model added to oMLX shows up the
+next time omp starts; embedding, reranker and audio models are left out, and a
+VLM is marked as taking images. A model alias set in oMLX is the id omp uses.
+
+**Why an extension and not `models.yml`.** omp's own docs suggest a
+`models.yml` provider for oMLX, but `~/.omp` is the host's config dir, shared
+with every sandbox. An entry pointing at `host.docker.internal` would sit in
+the host config, where that name resolves to nothing - the same reason the MCP
+gateway stays out of `mcp.json`. `sbx-kit/extensions/omlx-provider.ts`
+registers the provider at runtime instead, and only in a project that opted in.
+
+**Network policy.** The proxy checks traffic to `host.docker.internal:<port>`
+against a `localhost:<port>` rule. `spec.yaml` allows `localhost:8000`; for any
+other port run this once on the host:
+
+```bash
+sbx policy allow network localhost:<port>
+```
+
+**API key.** With no key configured, oMLX accepts every request on its
+loopback bind. Once it has one, set `OMP_SBX_OMLX_API_KEY`; `omp-init.sh`
+exports it as `OMLX_API_KEY`, which the extension names instead of holding the
+key. The key is then visible to anything in the sandbox, as `.env` already is.
+
+`omp-init.sh` checks the endpoint before omp starts and names the problem - not
+running, blocked by policy, or a missing or rejected key - rather than leaving
+an empty `omlx` provider in `/model` with nothing to say why.
+
+Changing the `.env` takes effect on the next launch. Changing the extension or
+`spec.yaml` needs `./build.sh` and `omp --new`.
 
 ### LSP servers
 

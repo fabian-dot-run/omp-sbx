@@ -36,6 +36,11 @@ agentInstructions:
     it the CLI prints a URL that redirects to a port inside this sandbox, which
     the user's browser cannot reach.
 
+    Local models from the host's oMLX server appear as the `omlx` provider only
+    when the project `.env` sets `OMP_SBX_OMLX=1`. The server runs on the host,
+    reached at `http://host.docker.internal:<port>/v1` (`$OMP_SBX_OMLX_BASE_URL`);
+    nothing about it can be started or fixed from inside this sandbox.
+
     The omp `browser` tool (Puppeteer/Chromium) cannot spawn inside this microVM
     (ENOEXEC on the bundled chrome-linux64 binary). For browser automation use the
     installed `agent-browser` CLI instead (`agent-browser open <url>`, then
@@ -75,6 +80,9 @@ permissions:
       - "files.pythonhosted.org:443"
       # Local model servers on the host
       - "host.docker.internal:*"
+      # The proxy checks host.docker.internal traffic against localhost:<port>,
+      # so a host server also needs that rule. 8000 is oMLX's default port.
+      - "localhost:8000"
       # Docs and context providers
       - "*.context7.com:443"
       - "code.visualstudio.com:443"
