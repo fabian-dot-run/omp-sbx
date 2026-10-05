@@ -51,9 +51,14 @@ if [ ${#OMP_ARGS[@]} -gt 0 ]; then set -- "${OMP_ARGS[@]}"; else set --; fi
 source "$REPO_DIR/sbx-preflight.sh"
 ensure_sbx "omp-sbx"
 
+# The sandbox mounts this dir, so it has to exist before omp's first run would
+# create it. An empty one is what a fresh omp install starts from anyway.
 if [ ! -d "$HOME/.omp" ]; then
-  log "${C_RED}omp-sbx: host config dir not found: $HOME/.omp${C_RST}"
-  exit 1
+  if ! mkdir -p "$HOME/.omp" 2>/dev/null; then
+    log "${C_RED}omp-sbx: cannot create host config dir: $HOME/.omp${C_RST}"
+    exit 1
+  fi
+  log "${C_DIM}omp-sbx: created host config dir $HOME/.omp (first run)${C_RST}"
 fi
 
 # Mounting the host gh session is what makes `gh` and `git push` work inside

@@ -79,9 +79,14 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 1
 fi
 
+# The sandbox mounts this dir, so it has to exist before omp's first run would
+# create it. An empty one is what a fresh omp install starts from anyway.
 if [ ! -d "$HOME/.omp" ]; then
-  log "${C_RED}omp-sbx-parallel: host config dir not found: $HOME/.omp${C_RST}"
-  exit 1
+  if ! mkdir -p "$HOME/.omp" 2>/dev/null; then
+    log "${C_RED}omp-sbx-parallel: cannot create host config dir: $HOME/.omp${C_RST}"
+    exit 1
+  fi
+  log "${C_DIM}omp-sbx-parallel: created host config dir $HOME/.omp (first run)${C_RST}"
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
