@@ -209,12 +209,15 @@ case "$OMLX_OPT" in
     fi
 
     # omp caches a discovered model list for 24 hours, so a model added to oMLX
-    # since would stay invisible for a day. The row is this provider's alone,
-    # and a local listing is cheap, so drop it and rediscover on every launch.
-    # A schema change in a later omp just makes this a no-op.
+    # since would stay invisible for a day. Mark the row stale rather than
+    # deleting it: omp restores the saved model from this cache before it runs
+    # any extension discovery, so a missing row starts the session on a
+    # different model. A stale row still restores, and the background refresh
+    # after the first frame refetches it. A schema change in a later omp just
+    # makes this a no-op.
     if command -v sqlite3 >/dev/null 2>&1 && [ -f "$HOME/.omp/agent/models.db" ]; then
       sqlite3 -cmd '.timeout 2000' "$HOME/.omp/agent/models.db" \
-        "DELETE FROM model_cache WHERE provider_id = 'omlx'" >/dev/null 2>&1 || true
+        "UPDATE model_cache SET updated_at = 0 WHERE provider_id = 'omlx'" >/dev/null 2>&1 || true
     fi
 
     # Name the likely cause up front: a failed discovery only shows up later as
