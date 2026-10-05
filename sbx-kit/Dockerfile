@@ -59,7 +59,7 @@ ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/chromium
 # The `omp --version` smoke test creates /home/agent/.omp on the way out, so
 # delete it: omp-init.sh replaces that path with a symlink to the host mount,
 # and a real directory there gets the symlink nested inside it instead.
-ARG OMP_VERSION=18.1.10
+ARG OMP_VERSION=18.6.1
 RUN ARCH="$(uname -m)" && \
     case "$ARCH" in \
       aarch64|arm64) OMP_ARCH="arm64" ;; \
