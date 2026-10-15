@@ -11,8 +11,6 @@
 # Use this for scripted or CI runs. For interactive work prefer omp-sbx: this
 # gives up three of its behaviors.
 #   - no recovery cascade after a force-quit, just create-or-reuse
-#   - no ~/.config/gh forwarding: a static file cannot skip a mount that some
-#     hosts lack, and sbx prompts (so CI hangs) on a missing directory
 #   - no oMLX mixin: `sbx env` doesn't take a --kit flag the way `sbx run`
 #     does, so this path always runs the plain omp workload
 #   - `sbx env run` on an existing environment only re-applies env and MCP
