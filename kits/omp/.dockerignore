@@ -1,0 +1,5 @@
+*
+!omp.dockerfile
+!omp.yaml
+!omp-init.sh
+!context.md

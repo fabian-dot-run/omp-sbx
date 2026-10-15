@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Build and load the omp-sbx template image into the sbx runtime.
+# Pin the omp version baked into the kit, and smoke-test that it builds.
 #
-# OMP_VERSION picks the omp release to bake in: unset uses the pin below,
+# v3 kits build on demand from the local directory (sbx run ./kits/omp ...),
+# so there's no separate "build + load a template image" step anymore. This
+# script's job is narrower: resolve which omp release to pin, apply the same
+# release-cooldown safety check build.sh always had, write that version into
+# kits/omp/omp.yaml, and create+remove a throwaway sandbox to confirm the kit
+# still builds and omp still starts.
+#
+# OMP_VERSION picks the release to pin: unset leaves the current pin alone,
 # X.Y.Z pins explicitly, and "latest" resolves the newest GitHub release.
 # "latest" also refuses a release younger than RELEASE_COOLDOWN_DAYS unless
 # you confirm, which buys time for a compromised upstream to be caught:
@@ -10,8 +17,8 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT_YAML="$DIR/kits/omp/omp.yaml"
 RELEASE_COOLDOWN_DAYS="${RELEASE_COOLDOWN_DAYS:-3}"
-OMP_VERSION_PINNED="18.6.1"  # image baseline; omp self-updates at runtime
 
 # Colors (only when stderr is a tty)
 if [ -t 2 ]; then
@@ -25,8 +32,11 @@ fi
 source "$DIR/sbx-preflight.sh"
 ensure_sbx "build.sh"
 
+CURRENT_VERSION="$(sed -n 's/^    default: "\([0-9.]*\)"/\1/p' "$KIT_YAML" | head -1)"
+CURRENT_VERSION="${CURRENT_VERSION:?could not read the current pinned version from $KIT_YAML}"
+
 if [ -z "${OMP_VERSION:-}" ]; then
-  OMP_VERSION="$OMP_VERSION_PINNED"
+  OMP_VERSION="$CURRENT_VERSION"
   echo ">> using pinned omp v${OMP_VERSION} (set OMP_VERSION=latest to fetch the newest release)" >&2
 elif [ "$OMP_VERSION" = "latest" ]; then
   echo ">> fetching latest omp release tag" >&2
@@ -80,39 +90,22 @@ elif [ "$OMP_VERSION" = "latest" ]; then
 fi
 
 OMP_VERSION="${OMP_VERSION:?could not determine OMP_VERSION}"
-IMAGE="${OMP_SBX_IMAGE:-omp-sbx:latest}"
 
-echo ">> building ${IMAGE} (omp v${OMP_VERSION})"
-docker build \
-  --build-arg "OMP_VERSION=${OMP_VERSION}" \
-  -t "${IMAGE}" \
-  -f "${DIR}/sbx-kit/Dockerfile" \
-  "${DIR}"
-
-echo ">> saving + loading into sbx runtime"
-docker image save "${IMAGE}" -o /tmp/omp-sbx.tar
-if ! sbx template load /tmp/omp-sbx.tar; then
-  if [ -t 2 ]; then C_BRED=$'\033[1;31m'; C_RST=$'\033[0m'; else C_BRED=''; C_RST=''; fi
-  echo "" >&2
-  echo "${C_BRED}ERROR: sbx template load failed.${C_RST}" >&2
-  echo "${C_BRED}If the error mentions '401 Unauthorized' or 'no valid user session',${C_RST}" >&2
-  echo "${C_BRED}you are not authenticated to Docker/sbx. Run:${C_RST}" >&2
-  echo "" >&2
-  echo "  sbx login" >&2
-  echo "" >&2
-  echo "${C_BRED}then re-run ./build.sh${C_RST}" >&2
-  rm -f /tmp/omp-sbx.tar
-  exit 1
+if [ "$OMP_VERSION" != "$CURRENT_VERSION" ]; then
+  echo ">> pinning kits/omp/omp.yaml to omp v${OMP_VERSION} (was v${CURRENT_VERSION})"
+  sed -i.bak "s/default: \"${CURRENT_VERSION}\"gene/default: \"${OMP_VERSION}\"/" "$KIT_YAML"
+  rm -f "${KIT_YAML}.bak"
+else
+  echo ">> kits/omp/omp.yaml already pinned to v${OMP_VERSION}"
 fi
 
-echo ">> verifying"
+echo ">> building + smoke-testing the kit (sbx builds local kit directories on demand)"
 VERIFY_NAME="omp-verify"
 cleanup_verify() { sbx rm -f "$VERIFY_NAME" 2>/dev/null || true; }
 trap cleanup_verify EXIT
 cleanup_verify
-sbx create -q --template "${IMAGE}" --name "$VERIFY_NAME" "${DIR}/sbx-kit" /tmp
-sleep 2
-sbx exec -w /home/agent "$VERIFY_NAME" omp-init.sh --version
+sbx create --name "$VERIFY_NAME" "$DIR/kits/omp"
+sbx exec "$VERIFY_NAME" -- omp --version
 cleanup_verify
 trap - EXIT
 echo "✓ done"

@@ -1,0 +1,60 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: oMLX provider
+description: Registers the host's local oMLX server as an omp model provider.
+sourceUrl: https://github.com/jundot/omlx
+
+args:
+  port:
+    default: "8000"
+    pattern: '^[0-9]+$'
+    description: Port oMLX listens on, on the host
+    env: OMP_SBX_OMLX_PORT
+
+capabilities:
+  # The proxy reaches the host's loopback through host.docker.internal, so
+  # oMLX can keep its default 127.0.0.1 bind. The proxy checks that traffic
+  # against a localhost:<port> rule rather than the host.docker.internal name
+  # itself, so both have to be allowed or the request needs approval anyway.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - host.docker.internal
+          - "localhost:${{ kit.args.port }}"
+
+  # Only needed when oMLX has an API key configured:
+  #   sbx secret set omlx
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: oMLX API key, only needed if oMLX has one configured
+    config:
+      service: omlx
+      phase: runtime
+      apiKey:
+        name: OMLX_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: host.docker.internal, header: Authorization, format: "Bearer %s"}
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: |
+            if command -v sqlite3 >/dev/null 2>&1 && [ -f "$HOME/.omp/agent/models.db" ]; then
+              sqlite3 -cmd '.timeout 2000' "$HOME/.omp/agent/models.db" \
+                "UPDATE model_cache SET updated_at = 0 WHERE provider_id = 'omlx'" >/dev/null 2>&1 || true
+            fi
+          description: Mark the cached oMLX model list stale so it refreshes
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      content: |
+        Local models from the host's oMLX server are available under the
+        `omlx` provider in `/model` (selected as `omlx/<model-id>`). The list
+        is discovered from oMLX at every launch; embedding, reranker and audio
+        models are left out, and a VLM is marked as taking images. Reached at
+        `http://host.docker.internal:${{ kit.args.port }}/v1` - nothing about
+        it can be started or fixed from inside this sandbox. Start it on the
+        host with `omlx start` or the menu bar app.

@@ -16,17 +16,9 @@
 # a remote server's OAuth flow opens a host browser. So the sandbox never needs
 # the credential, which is the point - a microVM has no keychain and no browser.
 #
-# Registration alone reaches no sandbox. There are two ways to finish, and they
-# do not mix:
-#
-#   sbx create --static-mcp notion,atlassian ...   fixed at create time
-#   omp-sbx-mcp-import --load                      attached to a live sandbox
-#
-# --load needs no restart, and a connected agent sees the new tools at once. A
-# static sandbox also hides the gateway's own mcp-add and mcp-find tools, so the
-# agent cannot register anything more on its own - pick that one when the tighter
-# set matters. Loading into a static sandbox misbehaves: the second load appears
-# to replace the first rather than add to it.
+# Registration alone reaches no sandbox. Attach registered servers to a live
+# sandbox with --load; no restart needed, and a connected agent sees the new
+# tools at once.
 #
 ###############################################################################
 set -euo pipefail
@@ -277,8 +269,8 @@ if [ ${#REGISTERED[@]} -eq 0 ]; then
   exit 1
 fi
 
-STATIC_MCP="$(IFS=,; printf '%s' "${REGISTERED[*]}")"
-log "${C_BOLD}Registered:${C_RST} ${STATIC_MCP}"
+REGISTERED_LIST="$(IFS=,; printf '%s' "${REGISTERED[*]}")"
+log "${C_BOLD}Registered:${C_RST} ${REGISTERED_LIST}"
 [ "$SKIPPED" -gt 0 ] && log "${C_YELLOW}Skipped: ${SKIPPED}${C_RST}"
 
 if ! $DO_AUTH && [ ${#OAUTH_SERVERS[@]} -gt 0 ]; then
@@ -291,8 +283,5 @@ if [ -z "$LOAD_SANDBOX" ]; then
   log ""
   log "${C_DIM}They reach no sandbox yet. Attach them to a running one:${C_RST}"
   log "  ${C_CYAN}omp-sbx-mcp-import --load${C_RST}"
-  log "${C_DIM}or fix the set at create time, which also hides the gateway's own"
-  log "mcp-add and mcp-find tools from the agent:${C_RST}"
-  log "  ${C_CYAN}OMP_SBX_STATIC_MCP=${STATIC_MCP} omp-sbx --new${C_RST}"
 fi
 log ""

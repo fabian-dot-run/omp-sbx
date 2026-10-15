@@ -13,6 +13,8 @@
 #   - no recovery cascade after a force-quit, just create-or-reuse
 #   - no ~/.config/gh forwarding: a static file cannot skip a mount that some
 #     hosts lack, and sbx prompts (so CI hangs) on a missing directory
+#   - no oMLX mixin: `sbx env` doesn't take a --kit flag the way `sbx run`
+#     does, so this path always runs the plain omp workload
 #   - `sbx env run` on an existing environment only re-applies env and MCP
 #     changes, so other .sbxenv.yaml edits need --new
 ###############################################################################
@@ -25,7 +27,7 @@ while [ -L "$SCRIPT_PATH" ]; do
   case "$SCRIPT_PATH" in /*) ;; *) SCRIPT_PATH="$SCRIPT_DIR/$SCRIPT_PATH" ;; esac
 done
 REPO_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
-KIT_DIR="${OMP_SBX_KIT:-$REPO_DIR/sbx-kit}"
+KIT_DIR="${OMP_SBX_KIT:-$REPO_DIR/kits/omp}"
 
 if [ -t 2 ]; then
   C_DIM=$'\033[2m'; C_RED=$'\033[31m'; C_RST=$'\033[0m'
@@ -48,7 +50,7 @@ if [ ! -d "$HOME/.omp" ]; then
   log "${C_DIM}omp-sbxenv: created host config dir $HOME/.omp (first run)${C_RST}"
 fi
 
-# Values referenced by ${VAR} in sbx-kit/.sbxenv.yaml.
+# Values referenced by ${VAR} in kits/omp/.sbxenv.yaml.
 export OMP_SBXENV_KIT_DIR="$KIT_DIR"
 export OMP_SBXENV_WORKSPACE="$(pwd)"
 # Same prefix rule as omp-sbx: a directory already named omp-* keeps its name.

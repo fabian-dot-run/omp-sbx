@@ -22,13 +22,15 @@ sbx login
 sbx policy set-default balanced
 ```
 
+This repo uses [v3 kits](https://docs.docker.com/ai/sandboxes/customize/use-kits/), which need **sbx v0.45 or newer**. Check with `sbx --version`.
+
 ## Install
 
 ```bash
 git clone https://github.com/mikeatlas/omp-sbx.git ~/src/github.com/mikeatlas/omp-sbx
 cd ~/src/github.com/mikeatlas/omp-sbx
 
-# Build + load the template image into sbx
+# Resolve the omp version baked into the kit and smoke-test it
 ./build.sh
 
 # Symlink the launcher onto your PATH
@@ -52,45 +54,61 @@ omp "fix the bug"      # one-shot prompt
 
 | Component | File | Purpose |
 |---|---|---|
-| Template | `sbx-kit/Dockerfile` | Extends `docker/sandbox-templates:shell-nightly` with omp binary + dev tools |
-| Kit | `sbx-kit/spec.yaml` | Defines omp entrypoint, network allow-list, env, agent context |
-| Env (experimental) | `sbx-kit/.sbxenv.yaml` + `omp-sbxenv` | Declarative alternative launcher for scripted/CI use — see [Scripted / CI use](#scripted--ci-use-experimental) |
+| Workload kit | `kits/omp/omp.yaml` + `omp.dockerfile` | v3 kit: the omp binary, dev tools, network policy, GitHub credential, agent instructions |
+| Entrypoint | `kits/omp/omp-init.sh` | Finishes `~/.omp` symlinking, wires the MCP gateway, loads any mixin extensions, execs omp |
+| Env (experimental) | `kits/omp/.sbxenv.yaml` + `omp-sbxenv` | Declarative alternative launcher for scripted/CI use — see [Scripted / CI use](#scripted--ci-use-experimental) |
 | Launcher | `omp-sbx` | Wrapper handling banner, sandbox lifecycle, resume vs new |
-| Parallel | `omp-sbx-parallel` | Git worktree-based parallel sandbox launcher |
 | MCP import | `omp-sbx-mcp-import` | Registers Claude Code's MCP servers with sbx - see [MCP servers](#mcp-servers-from-claude-code) |
-| MCP gateway | `sbx-kit/omp-init.sh` | Opt-in wiring that connects omp to the sandbox's MCP gateway |
-| Browser CLI | `sbx-kit/Dockerfile` | Installs `agent-browser` (replaces Puppeteer, which can't spawn in sbx) |
-| Bedrock auth | `sbx-kit/omp-init.sh` | Opt-in AWS SSO profile with browserless renewal - see [Amazon Bedrock](#amazon-bedrock-aws-sso) |
-| Bedrock login | `omp-sbx-aws-login` | Host-side SSO login, shared with every sandbox via `~/.omp/aws-sso-cache` |
-| SSO nudge | `sbx-kit/extensions/aws-sso-nudge.ts` | omp extension: warns before the SSO login lapses, adds `/aws-login` |
-| oMLX provider | `sbx-kit/extensions/omlx-provider.ts` | Opt-in `omlx` provider for the host's local MLX models - see [Local models (oMLX)](#local-models-on-the-host-omlx) |
+| MCP gateway | `kits/omp/omp-init.sh` | Always-on wiring that connects omp to the sandbox's MCP gateway |
+| Browser CLI | `kits/omp/omp.dockerfile` | Installs `agent-browser` (replaces Puppeteer, which can't spawn in sbx) |
+| oMLX mixin | `kits/omlx-mixin/` | Opt-in v3 mixin kit for the host's local MLX models - see [Local models (oMLX)](#local-models-on-the-host-omlx) |
 
 ### Config sharing
 
-sbx mounts additional workspaces at their **host path** inside the container (e.g. `/Users/<user>/.omp`). The kit's startup command symlinks this to `/home/agent/.omp` so omp's `PI_CONFIG_DIR=.omp` resolves correctly.
+`~/.omp` is passed as an extra workspace argument, so it lands at its own host
+path inside the container (e.g. `/Users/<user>/.omp`). The entrypoint
+symlinks this to `/home/agent/.omp` so omp's `PI_CONFIG_DIR=.omp` resolves
+correctly.
+
+The project workspace itself needs no such symlink: the kit declares
+[`sbx@1`](https://github.com/docker/sandbox-kit-spec/blob/main/docs/spec/capabilities/com.docker.sandbox/sbx@1.md),
+so sbx mounts it directly at the image's `WORKDIR` (`/home/agent/workspace`).
 
 ### GitHub auth forwarding
 
-The sandbox forwards your host `gh` CLI session so that `gh` commands and `git push` over HTTPS work without a separate token or SSH setup. This is a **convenience**, not a security boundary — sbx's microVM isolation is the real security control (see [Security](#security)).
+The kit declares a [`credential@1`](https://github.com/docker/sandbox-kit-spec/blob/main/docs/spec/capabilities/com.docker.sandbox/credential@1.md)
+for the `github` service, so `gh` commands and `git push` over HTTPS work
+without a separate token or SSH setup. This is a **convenience**, not a
+security boundary — sbx's microVM isolation is the real security control (see
+[Security](#security)).
 
-**What gets mounted.** If `~/.config/gh` exists on your host, `omp-sbx` bind-mounts it into the sandbox read-write. The kit's startup command symlinks it to `/home/agent/.config/gh` (via `GH_CONFIG_DIR`), then runs `gh auth setup-git` when `hosts.yml` is present — this configures `git`'s credential helper to call `gh auth git-credential`, which supplies the OAuth token for HTTPS remotes.
+**How it works.** The credential populates `GH_TOKEN` inside the sandbox with
+a proxy-managed sentinel. The kit's Dockerfile wires
+`git config --system credential.https://github.com.helper '!gh auth git-credential'`,
+so `git push` asks `gh` for credentials, which answers from `GH_TOKEN`; the
+sbx proxy substitutes the real token only on requests to `github.com` and
+`api.github.com`. The real token never enters the sandbox.
 
-**Why the token is "insecure."** `~/.config/gh/hosts.yml` contains an OAuth token that can authenticate to GitHub as your user. The mount is read-write, so anything running inside the sandbox can read it. This is acceptable because the sandbox is a short-lived, isolated microVM with a network allow-list — it is not a multi-tenant or untrusted environment. If you need a hard boundary, do **not** mount `~/.config/gh`: remove the `MOUNTS+=("$HOME/.config/gh")` block in the `omp-sbx` launcher (around line 68) and use an HTTPS remote with a separate credential helper or SSH instead.
+**What doesn't carry over.** Unlike mounting `~/.config/gh` directly, this
+doesn't forward `gh` CLI extensions, aliases, or enterprise host entries from
+your host — `gh auth status` inside the sandbox won't show a populated
+account, only that `GH_TOKEN` is present. Auth for `gh` API calls and
+`git push` works the same either way.
 
 **Prerequisites.**
 
-1. On the host: `gh auth login` (creates `~/.config/gh/hosts.yml`).
-2. Store the GitHub secret so the sbx proxy can substitute a real token: `sbx secret set github --command 'gh auth token'`. Without it, `gh` and `git push` fail with `401 Unauthorized` (the proxy injects only a placeholder `GH_TOKEN`).
-3. `github.com:443` must be in the network allow-list (it is by default — see `sbx-kit/spec.yaml`).
+1. On the host: `gh auth login` (so `gh auth token` below has something to read).
+2. Store the GitHub secret so the sbx proxy can substitute a real token: `sbx secret set github --command 'gh auth token'`. Without it, `gh` and `git push` fail with `401 Unauthorized` (the credential is optional, so the sandbox simply runs without `GH_TOKEN` set at all).
+3. Approve the kit's credential request the first time you create a sandbox.
+
 **Verifying.** Inside the sandbox:
 
 ```bash
-gh auth status      # should show your logged-in account
-gh status           # dashboard of assigned issues/PRs/mentions
-git push            # uses gh credential helper, no separate token needed
+git push            # uses the gh credential helper, no separate token needed
+gh api user         # confirms GH_TOKEN authenticates
 ```
 
-If `gh auth status` fails with `401`, ensure the GitHub secret is stored (`sbx secret ls`). If it fails because the mount is missing, recreate the sandbox with `omp --new` — mounting is decided once, at launch. On macOS, `hosts.yml` contains no token (it lives in the keychain), so `sbx secret set github` is required.
+If these fail with `401`, ensure the GitHub secret is stored (`sbx secret ls`) and that you approved the credential prompt. Recreate the sandbox with `omp --new` if you approved it with the wrong account.
 
 ### MCP servers from Claude Code
 
@@ -110,15 +128,14 @@ that is the point. A local stdio server runs on the host, and a remote server's
 OAuth flow opens a host browser - so the credential never enters the sandbox,
 which has no keychain and no browser to offer.
 
-**Two ways to reach a sandbox, and they do not mix:**
+Registering gets the servers into sbx's registry; attaching them to a running
+sandbox gets the agent access to them:
 
-| Route | Command | Trade |
-|---|---|---|
-| Live attach | `omp-sbx-mcp-import --load` | No restart; the agent also gets the gateway's `mcp-add` / `mcp-find` |
-| Fixed at create | `OMP_SBX_STATIC_MCP=notion,searxng omp-sbx --new` | Set cannot change without `--new`; the agent cannot register more |
+```bash
+omp-sbx-mcp-import --load
+```
 
-Loading into a sandbox created with `--static-mcp` misbehaves - the second load
-appears to replace the first rather than add to it. Pick one route.
+No restart needed, and a connected agent sees the new tools at once.
 
 **What does not carry over.** `sbx mcp add` has no `--env`, so a server that
 reads its config from the environment gets wrapped in `env VAR=value <command>`.
@@ -126,20 +143,13 @@ The values stay on the host, and the script prints them as `VAR=...` rather than
 echoing a secret. A server whose own binary fails to start on the host fails
 here too, and the attach step reports the reason.
 
-#### Letting omp see them
+#### Letting omp see it
 
-Registering and attaching gets the servers onto the sandbox's gateway. omp still
-has to connect to it, which a project turns on with one line in its `.env`:
-
-```bash
-OMP_SBX_MCP_GATEWAY=1
-```
-
-Off by default. A gateway with nothing attached still hands omp the meta-tools
-that register more servers, and that is not a choice to make for every project.
-
-The tools arrive named `mcp__sbx_gateway_<tool>`, so `searxng_web_search` becomes
-`mcp__sbx_gateway_searxng_web_search`. Check what mounted with `/mcp` in a
+Every sandbox now starts with an MCP gateway (sbx's own default). omp isn't
+one of the agents sbx wires up natively, so `omp-init.sh` always connects it
+when a gateway is present. The tools arrive named
+`mcp__sbx_gateway_<tool>`, so `searxng_web_search` becomes
+`mcp__sbx_gateway_searxng_web_search`. Check what's mounted with `/mcp` in a
 session.
 
 `omp-init.sh` writes the server definition into a `--plugin-dir` root under
@@ -147,120 +157,15 @@ session.
 for `mcp.json` is a host mount here, so writing one would leave a URL in the
 shared host config that resolves only inside a sandbox.
 
-Changing `OMP_SBX_MCP_GATEWAY` takes effect on the next launch. Changing
-`omp-init.sh` needs `./build.sh` and `omp --new`.
-
-### Amazon Bedrock (AWS SSO)
-
-Off by default. A project turns it on with one line in its `.env`:
-
-```bash
-OMP_SBX_AWS_PROFILE=infra-dev-bedrock
-OMP_SBX_AWS_REGION=us-east-1          # optional, defaults to us-east-1
-```
-
-Define that profile once in `~/.omp/aws-config` on the host. The file uses AWS
-CLI config syntax and holds no secrets:
-
-```ini
-[sso-session my-sso]
-sso_start_url = https://d-xxxxxxxxxx.awsapps.com/start
-sso_region = us-east-1
-sso_registration_scopes = sso:account:access
-
-[profile infra-dev-bedrock]
-sso_session = my-sso
-sso_account_id = 000000000000
-sso_role_name = Bedrock-Invoke-Only
-region = us-east-1
-```
-
-`~/.omp` is already bind-mounted, so editing `aws-config` takes effect on the
-next session - no rebuild.
-
-**Log in once, from the host, and every sandbox shares it.** Run:
-
-```bash
-omp-sbx-aws-login
-```
-
-from a project with `OMP_SBX_AWS_PROFILE` set (or `omp-sbx-aws-login --profile
-<name>` anywhere). It opens a real browser - the host has one, unlike a
-sandbox - and writes the resulting SSO token into `~/.omp/aws-sso-cache`, which
-every sandbox symlinks `~/.aws/sso/cache` to. A brand new sandbox, or one
-recreated with `--new`, picks up an already-valid session immediately; nothing
-about the token needs redoing per sandbox.
-
-Unlike `aws-config` above, this directory does hold something live: a
-refreshable SSO session, scoped to the role in that profile. Sharing it is the
-same trust boundary `~/.omp` already carries for everything else in it - one
-identity, shared across this host's own sandboxes.
-
-A sandbox can still log in on its own if you'd rather not leave it: run
-`/aws-login` once the session starts, which the nudge extension below handles
-with a device-code flow (no browser inside the sandbox, so `--use-device-code`
-is required there - the alternative PKCE flow's `redirect_uri` is a loopback
-port nothing listens on). That login is shared too, through the same symlink.
-
-**Renewal is browserless.** `omp-init.sh` generates an `omp-bedrock` profile
-whose `credential_process` calls `aws configure export-credentials`. omp reads
-the SSO access token but not the refresh token stored next to it, so on its own
-it treats an expired token as fatal. The AWS CLI does read that refresh token,
-so routing through it renews silently. This requires the `[sso-session]` profile
-shape above - a legacy profile with an inline `sso_start_url` gets no refresh
-token from the CLI.
-
-Three lifetimes stack up, and only the longest one needs you at a browser:
-
-| Layer | Typical lifetime | Renewal |
-|---|---|---|
-| Role credentials | 12 hours | Minted from the access token |
-| SSO access token | 1 hour | Silent, `grantType: refresh_token` |
-| Client registration | ~31 days | `aws sso login`, opening a URL |
-
-Read your own values from `~/.aws/sso/cache/*.json`: `expiresAt` is the access
-token and `registrationExpiresAt` on the same entry is the registration. The role
-credentials carry their own `Expiration`, visible via
-`aws configure export-credentials`.
-
-The role credentials are what actually sign a Bedrock request, and omp caches
-them for their full 12 hours. Only when they lapse does it re-read the SSO access
-token - which is an hour old at most, and which omp cannot renew. So without
-`credential_process` a session dies at the 12 hour mark, and a session started
-more than an hour after the last refresh fails immediately. Sending it through
-the CLI removes both cliffs, because the CLI renews the access token from the
-refresh token with no browser.
-
-One caveat worth knowing: `aws sso login` restarts authorization from scratch
-every time, even when the cached token is still valid. Only the credential path
-(`aws configure export-credentials`) refreshes silently, which is why the
-generated profile uses it.
-
-**The nudge extension** (`sbx-kit/extensions/aws-sso-nudge.ts`) covers the
-30-day boundary, which nothing renews on its own. Loaded only when Bedrock is
-on, it checks every 15 minutes and warns in the chat once fewer than 2 days
-remain (`OMP_SBX_AWS_SSO_WARN_DAYS` overrides the threshold). If credentials stop
-working mid-session, it runs the device-code login itself and puts the URL in the
-chat - open it on your host and the session recovers without a restart.
-
-It stays out of the status line except while a login is waiting for approval.
-The registration is weeks from expiry nearly always, so a standing countdown is
-noise. Read the current values from `~/.aws/sso/cache/*.json` when you want them.
-
-`AWS_CA_BUNDLE` is set in `spec.yaml` because botocore ignores the OS trust
-store in favor of its own bundle, which the sbx TLS proxy would otherwise break.
-
-Adding a region means adding its `bedrock-runtime`, `oidc`, `portal.sso`, and
-`sts` hosts to the network allow-list in `sbx-kit/spec.yaml`.
-
 ### Local models on the host (oMLX)
 
-Off by default. A project turns it on with one line in its `.env`:
+Off by default. A project turns it on with one line in its `.env` — the same
+toggle as before, now wired through attaching a mixin kit rather than an
+in-image env check:
 
 ```bash
 OMP_SBX_OMLX=1
 OMP_SBX_OMLX_PORT=8000           # optional, oMLX's default
-OMP_SBX_OMLX_API_KEY=...         # only if oMLX has an API key set
 ```
 
 [oMLX](https://github.com/jundot/omlx) runs on the host, where the Apple
@@ -268,38 +173,39 @@ Silicon GPU is - the sandbox only talks to it. Start it there as usual
 (`omlx start` or the menu bar app); it can keep its default `127.0.0.1` bind,
 because the sbx proxy reaches the host's loopback for the sandbox.
 
+If oMLX has an API key configured, store it once on the host instead of in
+`.env`:
+
+```bash
+sbx secret set omlx
+```
+
+The `kits/omlx-mixin` kit declares a proxy-managed credential for it, injected
+as a Bearer header into requests to `host.docker.internal` — the key never
+enters the sandbox.
+
 Inside the session the models show up under the `omlx` provider in `/model`
 (selected as `omlx/<model-id>`). The list is
 discovered from oMLX at every launch, so a model added to oMLX shows up the
 next time omp starts; embedding, reranker and audio models are left out, and a
 VLM is marked as taking images. A model alias set in oMLX is the id omp uses.
 
-**Why an extension and not `models.yml`.** omp's own docs suggest a
+**Why a mixin and not `models.yml`.** omp's own docs suggest a
 `models.yml` provider for oMLX, but `~/.omp` is the host's config dir, shared
 with every sandbox. An entry pointing at `host.docker.internal` would sit in
-the host config, where that name resolves to nothing - the same reason the MCP
-gateway stays out of `mcp.json`. `sbx-kit/extensions/omlx-provider.ts`
-registers the provider at runtime instead, and only in a project that opted in.
+the host config, where that name resolves to nothing. `kits/omlx-mixin`
+instead ships a small `omp` extension (`omlx-provider.ts`) that registers the
+provider at runtime, and attaching the mixin is itself the opt-in — no env
+var gates it from inside the sandbox anymore.
 
-**Network policy.** The proxy checks traffic to `host.docker.internal:<port>`
-against a `localhost:<port>` rule. `spec.yaml` allows `localhost:8000`; for any
-other port run this once on the host:
+**Network policy.** The mixin allows `host.docker.internal` outright, since
+the proxy checks that traffic against the actual port oMLX is bound to on the
+host. If you run oMLX on something other than its default port, set
+`OMP_SBX_OMLX_PORT` as shown above.
 
-```bash
-sbx policy allow network localhost:<port>
-```
-
-**API key.** With no key configured, oMLX accepts every request on its
-loopback bind. Once it has one, set `OMP_SBX_OMLX_API_KEY`; `omp-init.sh`
-exports it as `OMLX_API_KEY`, which the extension names instead of holding the
-key. The key is then visible to anything in the sandbox, as `.env` already is.
-
-`omp-init.sh` checks the endpoint before omp starts and names the problem - not
-running, blocked by policy, or a missing or rejected key - rather than leaving
-an empty `omlx` provider in `/model` with nothing to say why.
-
-Changing the `.env` takes effect on the next launch. Changing the extension or
-`spec.yaml` needs `./build.sh` and `omp --new`.
+Changing the `.env` takes effect on the next launch (it's read fresh by the
+launcher each time, to decide whether to attach the mixin). Changing the
+mixin itself needs `omp --new`.
 
 ### LSP servers
 
@@ -309,10 +215,10 @@ The template ships with language servers for Python (`pyright`), TypeScript/Java
 
 | Part | Location | Rebuild needed? |
 |---|---|---|
-| Binary install | `sbx-kit/Dockerfile` (the `LSP servers` section) | Yes — `./build.sh` |
+| Binary install | `kits/omp/omp.dockerfile` (the `LSP servers` section) | Yes — next `omp --new` |
 | Server registration | `~/.omp/lsp.yml` on the host | No — live via `~/.omp` bind mount |
 
-`lsp.yml` is bind-mounted into the sandbox, so editing it takes effect immediately on the next session. Adding or changing a *binary* requires a rebuild + `omp --new`.
+`lsp.yml` is bind-mounted into the sandbox, so editing it takes effect immediately on the next session. Adding or changing a *binary* requires a rebuild (sbx rebuilds the kit automatically the next time you `omp --new`).
 
 #### Lazy loading
 
@@ -322,7 +228,7 @@ omp starts LSP servers **lazily**, keyed on `fileTypes` matching actual files in
 
 #### Adding a server
 
-1. Install the binary in `sbx-kit/Dockerfile` — append to the global `npm install` line for npm packages, or add a separate `RUN` step for non-npm servers (`go install`, `cargo install`, etc.).
+1. Install the binary in `kits/omp/omp.dockerfile` — append to the global `npm install` line for npm packages, or add a separate `RUN` step for non-npm servers (`go install`, `cargo install`, etc.).
 2. Register the server in `~/.omp/lsp.yml`:
    ```yaml
      gopls:
@@ -333,11 +239,14 @@ omp starts LSP servers **lazily**, keyed on `fileTypes` matching actual files in
          - "go.mod"
          - ".git"
    ```
-3. Rebuild + load (`./build.sh`), then start a fresh sandbox (`omp --new`).
+3. Start a fresh sandbox (`omp --new`) — v3 kits build on demand, so there's no separate build step.
 
 ### Browser automation (agent-browser)
 
 The omp `browser` tool (Puppeteer/Chromium) **cannot spawn inside the sbx microVM** — the bundled `chrome-linux64` binary fails with `ENOEXEC`. The template instead ships [`agent-browser`](https://github.com/vercel-labs/agent-browser), a native Rust CLI, paired with a real Chromium installed via **Playwright** (which provides Linux ARM64 builds, unlike Chrome for Testing or Ubuntu's `chromium-browser` snap stub).
+
+Re-checked against sbx release notes through v0.47.0 (2026-10-05): there's no
+indication this was fixed upstream, so `agent-browser` stays.
 
 ```bash
 agent-browser open https://example.com      # launch + navigate
@@ -348,9 +257,14 @@ agent-browser screenshot page.png            # capture
 agent-browser close
 ```
 
-The sbx TLS proxy intercepts HTTPS, so `AGENT_BROWSER_IGNORE_HTTPS_ERRORS=true` is set in `spec.yaml` to avoid cert errors. For **static content** (articles, docs, GitHub issues/PRs, JSON, PDFs) no browser is needed — the omp `read` tool fetches clean text/markdown from a URL directly. Reach for `agent-browser` only when JS execution or interaction is required.
+The sbx TLS proxy intercepts HTTPS, and the proxy CA is injected into the
+container trust store at runtime by sbx, so `agent-browser` validates
+certificates normally — no cert-error bypass needed. For **static content**
+(articles, docs, GitHub issues/PRs, JSON, PDFs) no browser is needed — the
+omp `read` tool fetches clean text/markdown from a URL directly. Reach for
+`agent-browser` only when JS execution or interaction is required.
 
-Changing the `agent-browser` or Playwright Chromium version requires a rebuild (`./build.sh`) + `omp --new`.
+Changing the `agent-browser` or Playwright Chromium version needs the next `omp --new`.
 
 ### Security
 
@@ -364,51 +278,6 @@ All security is handled by the sbx microVM — no manual `cap_drop`, `gosu`, `um
 | Secrets | Proxy injects keys (never enter sandbox) |
 | Resource limits | `sbx run --memory --cpus` |
 
-## Parallel sessions (git worktrees)
-
-`omp-sbx-parallel` creates a git worktree on a separate branch and launches a dedicated sandbox for it. Run it multiple times to work on multiple tasks in parallel — each gets its own worktree, branch, and sandbox.
-
-```bash
-omp-sbx-parallel                          # interactive: pick existing branch or create new
-omp-sbx-parallel --new fix-auth-bug       # create new branch + worktree + sandbox
-omp-sbx-parallel --branch feature-x       # use existing branch in a new worktree
-```
-
-On exit (interactive mode), you're offered cleanup:
-1. Merge the branch into your current branch and remove the worktree
-2. Remove the worktree only (keep the branch)
-3. Keep the worktree as-is
-
-Worktrees are created as siblings of the repo root: `~/src/myproject@fix-auth-bug`
-
-### VS Code worktree integration
-
-`omp-sbx-parallel` maintains a multi-root `.code-workspace` file at the repo root (`<repo-name>.code-workspace`) so VS Code can display all active worktrees as named roots in one window. The file is gitignored (`*.code-workspace`) — it's machine-local, never committed.
-
-**What happens automatically:**
-
-| Event | `.code-workspace` action |
-|---|---|
-| Worktree created/reused | Worktree added as a named root |
-| Cleanup: merge + remove | Root removed |
-| Cleanup: remove only | Root removed |
-| Cleanup: keep as-is | Root left in file |
-
-**Folder naming:** main checkout is `<repo-name>`; each worktree is `<repo-name> <branch>`. This lets VS Code tasks pin cwd via `${workspaceFolder:<name>}`:
-
-```json
-{
-  "label": "agent: feature-x",
-  "type": "shell",
-  "command": "omp-sbx-parallel --branch feature-x",
-  "options": { "cwd": "${workspaceFolder:myrepo feature-x}" }
-}
-```
-
-Requires `jq` on the host (silently skips if unavailable). For full agent instructions, see [`INSTRUCTIONS.md`](INSTRUCTIONS.md).
-
-**VS Code settings:** enable `git.detectWorktrees` to auto-list all worktrees in Source Control, even ones created outside VS Code.
-
 ## Scripted / CI use (experimental)
 
 `omp-sbxenv` is an alternative launcher built on Docker sbx's declarative
@@ -421,27 +290,50 @@ omp-sbxenv --version   # create (if needed) + run a one-shot command
 omp-sbxenv --new        # remove + recreate the environment
 ```
 
-Under the hood this templates `sbx-kit/.sbxenv.yaml` with `${VAR}` values the
+Under the hood this templates `kits/omp/.sbxenv.yaml` with `${VAR}` values the
 script exports (workspace path, kit path, sandbox name) and calls
 `sbx env create` / `sbx env exec` / `sbx env rm` directly — no host-mounted
-secret files, since `.sbxenv.yaml` (unlike `spec.yaml`) expands `${VAR}`
+secret files, since `.sbxenv.yaml` (unlike the kit descriptor) expands `${VAR}`
 placeholders for real.
 
 **Known gaps vs `omp-sbx`:**
 - No force-quit recovery cascade (re-attach → restart → recreate) — just
   create-or-reuse.
-- No `~/.config/gh` forwarding. A static env file can't conditionally mount a
-  path that may not exist on every host, and `sbx env create` prompts
-  interactively — hanging in non-interactive/CI contexts — if
-  `additionalWorkspaces` points at a missing directory.
+- No `~/.config/gh` forwarding (`omp-sbx` doesn't do this either anymore —
+  see [GitHub auth forwarding](#github-auth-forwarding)).
+- No oMLX mixin: `sbx env` has no `--kit` equivalent, so this path always
+  runs the plain omp workload.
 - Re-running `sbx env run` on an existing environment only re-applies
   env/MCP changes; other `.sbxenv.yaml` edits need `--new`.
 
 For day-to-day interactive use, stick with `omp-sbx`.
 
+## Testing the kit
+
+```bash
+./test-kit.sh                     # full smoke test, cleans up after itself
+TEST_KEEP=1 ./test-kit.sh         # leave the test sandboxes running to poke at
+TEST_SKIP_OMLX=1 ./test-kit.sh    # skip the oMLX mixin checks
+```
+
+Builds a throwaway workload sandbox (and a workload+oMLX-mixin one) against
+scratch directories — never your real project or `~/.omp` — and checks that
+omp runs, the GitHub credential and workspace mount are wired correctly, the
+network policy actually allows/blocks what it should, and the mixin's
+extension file and args land where expected. Every check runs independently
+and the script reports all of them rather than stopping at the first
+failure; a full log is written to a timestamped file under `$TMPDIR` and its
+path is printed at the end. Needs a real `sbx` (v0.45+) with working
+virtualization — it can't run inside a sandbox that has no hypervisor access
+of its own.
+
 ## Rebuild after omp upgrade
 
 ```bash
 cd ~/src/github.com/mikeatlas/omp-sbx
-./build.sh
+OMP_VERSION=latest ./build.sh
 ```
+
+v3 kits build on demand the next time you run `omp --new` — `build.sh` just
+resolves and pins the omp version (with the same release-cooldown safety
+check as before) and smoke-tests that the kit still builds.

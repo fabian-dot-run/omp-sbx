@@ -1,8 +1,11 @@
 /**
  * Registers the host's oMLX server as an omp provider named `omlx`.
  *
- * omp-init.sh passes this with --extension only when a project opts in with
- * OMP_SBX_OMLX=1, and hands over the endpoint in OMP_SBX_OMLX_BASE_URL.
+ * This file ships via the omlx-mixin kit, which drops it into the workload's
+ * shared extensions directory; omp-init.sh loads every .ts file found there
+ * with --extension, so attaching the mixin is the opt-in. The port comes from
+ * OMP_SBX_OMLX_PORT (the mixin's `port` arg); the key, if any, from
+ * OMLX_API_KEY (the mixin's proxy-managed credential).
  *
  * Why an extension and not a models.yml entry: ~/.omp is the host's config
  * dir, mounted into every sandbox. A models.yml provider pointing at
@@ -116,10 +119,8 @@ async function discover(baseUrl: string, apiKey: string | undefined): Promise<Mo
 }
 
 export default function (pi: Pi): void {
-	const baseUrl = (process.env.OMP_SBX_OMLX_BASE_URL ?? "").replace(/\/+$/, "");
-	// omp-init.sh only loads this extension with the URL set, so this is a
-	// second line of defense.
-	if (!baseUrl) return;
+	const port = process.env.OMP_SBX_OMLX_PORT ?? "8000";
+	const baseUrl = `http://host.docker.internal:${port}/v1`;
 
 	pi.registerProvider(PROVIDER, {
 		baseUrl,

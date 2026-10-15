@@ -21,8 +21,8 @@ while [ -L "$SCRIPT_PATH" ]; do
   case "$SCRIPT_PATH" in /*) ;; *) SCRIPT_PATH="$SCRIPT_DIR/$SCRIPT_PATH" ;; esac
 done
 REPO_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
-KIT_DIR="${OMP_SBX_KIT:-$REPO_DIR/sbx-kit}"
-TEMPLATE="${OMP_SBX_TEMPLATE:-omp-sbx:latest}"
+KIT_DIR="${OMP_SBX_KIT:-$REPO_DIR/kits/omp}"
+OMLX_KIT_DIR="${OMP_SBX_OMLX_KIT:-$REPO_DIR/kits/omlx-mixin}"
 
 # Colors (only when stderr is a tty)
 if [ -t 2 ]; then
@@ -32,6 +32,15 @@ else
   C_DIM=''; C_CYAN=''; C_GREEN=''; C_YELLOW=''; C_RED=''; C_BOLD=''; C_RST=''
 fi
 log() { printf '%s\n' "$*" >&2; }
+
+env_value() {
+  local key="$1" file="$2" val
+  val="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$file" | head -1)"
+  val="${val%$'\r'}"
+  val="${val%\"}"; val="${val#\"}"
+  val="${val%\'}"; val="${val#\'}"
+  printf '%s' "$val"
+}
 
 # ── Parse flags ──────────────────────────────────────────────────────────────
 FORCE_NEW=false
@@ -61,12 +70,7 @@ if [ ! -d "$HOME/.omp" ]; then
   log "${C_DIM}omp-sbx: created host config dir $HOME/.omp (first run)${C_RST}"
 fi
 
-# Mounting the host gh session is what makes `gh` and `git push` work inside
-# the sandbox.
 MOUNTS=("$HOME/.omp")
-if [ -d "$HOME/.config/gh" ]; then
-  MOUNTS+=("$HOME/.config/gh")
-fi
 
 # In a linked worktree, .git is a file pointing at an absolute host path
 # inside the main repo. Mount the main repo too, at that same path, or git
@@ -85,21 +89,23 @@ if [ -f "$(pwd)/.git" ]; then
   fi
 fi
 
-# ── Host MCP servers (opt-in) ────────────────────────────────────────────────
-# sbx serves its registered MCP servers to the sandbox through a gateway, so a
-# stdio server runs on the host and a remote server's OAuth token stays there.
-# Register them from the Claude Code config with omp-sbx-mcp-import, then name
-# the set here:
-#
-#   OMP_SBX_STATIC_MCP=notion,atlassian omp-sbx --new
-#
-# --new is not optional when the set changes: sbx fixes it at create time.
-#
-# The array also carries the flags every create shares, so it is never empty -
-# an empty array under `set -u` is an error in bash 3.2, still the macOS bash.
-CREATE_OPTS=(--template "$TEMPLATE")
-if [ -n "${OMP_SBX_STATIC_MCP:-}" ]; then
-  CREATE_OPTS+=(--static-mcp "$OMP_SBX_STATIC_MCP")
+# ── oMLX mixin (opt-in) ──────────────────────────────────────────────────────
+# A project turns it on with OMP_SBX_OMLX=1 in its .env. Attaching the mixin
+# is the opt-in itself - this just reads the project's existing toggle so the
+# .env workflow doesn't change even though the mechanism (a --kit) does.
+KIT_OPTS=()
+WORKSPACE_ENV="$(pwd)/.env"
+if [ -f "$WORKSPACE_ENV" ]; then
+  OMLX_OPT="$(env_value OMP_SBX_OMLX "$WORKSPACE_ENV")"
+  case "$OMLX_OPT" in
+    1|true|on|yes)
+      KIT_OPTS+=(--kit "$OMLX_KIT_DIR")
+      OMLX_PORT="$(env_value OMP_SBX_OMLX_PORT "$WORKSPACE_ENV")"
+      if [ -n "$OMLX_PORT" ]; then
+        KIT_OPTS+=(--kit-arg "omlx-mixin.port=$OMLX_PORT")
+      fi
+      ;;
+  esac
 fi
 
 # ── Sandbox name (per-directory) ─────────────────────────────────────────────
@@ -126,17 +132,14 @@ fi
 
 # ── Banner ───────────────────────────────────────────────────────────────────
 log "${C_BOLD}${C_CYAN}╭─ omp-sbx ─────────────────────────────────────────────────╮${C_RST}"
-log "${C_CYAN}│${C_RST} template  : ${TEMPLATE}"
+log "${C_CYAN}│${C_RST} kit       : ${KIT_DIR}"
 log "${C_CYAN}│${C_RST} workspace : ${WORKDIR}  ${C_DIM}→ /home/agent/workspace${C_RST}"
 log "${C_CYAN}│${C_RST} config    : ${HOME}/.omp  ${C_DIM}(shared, via symlink)${C_RST}"
-if [ -d "$HOME/.config/gh" ]; then
-  log "${C_CYAN}│${C_RST} gh session: ${HOME}/.config/gh  ${C_DIM}(shared, via symlink)${C_RST}"
-fi
 if [ -n "${MAIN_REPO_ROOT:-}" ]; then
   log "${C_CYAN}│${C_RST} main repo : ${MAIN_REPO_ROOT}  ${C_DIM}(linked worktree, mounted rw)${C_RST}"
 fi
-if [ -n "${OMP_SBX_STATIC_MCP:-}" ]; then
-  log "${C_CYAN}│${C_RST} mcp       : ${OMP_SBX_STATIC_MCP}  ${C_DIM}(host registry, via gateway)${C_RST}"
+if [ ${#KIT_OPTS[@]} -gt 0 ]; then
+  log "${C_CYAN}│${C_RST} mixin     : oMLX  ${C_DIM}(${OMLX_KIT_DIR})${C_RST}"
 fi
 log "${C_CYAN}│${C_RST} sandbox   : ${SANDBOX_NAME}  ${C_DIM}($([ "$EXISTS" = true ] && echo 'resuming' || echo 'new'))${C_RST}"
 if [ "$#" -eq 0 ]; then
@@ -155,10 +158,10 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     # `sbx ls` can omit a stopped sandbox, so a name collision here means the
     # sandbox does exist (a force-quit left it stopped) and attaching will
     # find it. Any other failure is real.
-    if create_out="$(sbx create "${CREATE_OPTS[@]}" --name "$SANDBOX_NAME" \
+    if create_out="$(sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
         "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" 2>&1)"; then
       if [ -n "$create_out" ]; then printf '%s\n' "$create_out" >&2; fi
-      # Let the startup hook finish its symlinks.
+      # Let the entrypoint finish its symlinks.
       sleep 2
     else
       if [ -n "$create_out" ]; then printf '%s\n' "$create_out" >&2; fi
@@ -178,18 +181,18 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     log ""
   fi
 
-  # No --kit here: sbx records it at create time and reads it back from the
-  # sandbox's own spec on re-attach, so passing it again changes nothing. A
-  # force-quit can wedge the agent process, so escalate on failure - restart
-  # the sandbox, then recreate it. The conversation resumes either way,
-  # because session state lives in the shared ~/.omp mount.
+  # No kit reference here: sbx records it at create time and reads it back
+  # from the sandbox's own spec on re-attach, so passing it again changes
+  # nothing. A force-quit can wedge the agent process, so escalate on
+  # failure - restart the sandbox, then recreate it. The conversation resumes
+  # either way, because session state lives in the shared ~/.omp mount.
   if ! sbx run --name "$SANDBOX_NAME" 2>&1; then
     log "${C_DIM}omp-sbx: re-attach failed; restarting sandbox...${C_RST}"
     sbx stop "$SANDBOX_NAME" >/dev/null 2>&1 || true
     if ! sbx run --name "$SANDBOX_NAME" 2>&1; then
       log "${C_DIM}omp-sbx: sandbox unresponsive, recreating...${C_RST}"
       sbx rm -f "$SANDBOX_NAME" >/dev/null 2>&1 || true
-      if ! sbx create "${CREATE_OPTS[@]}" --name "$SANDBOX_NAME" \
+      if ! sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
           "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" 2>&1; then
         log "${C_RED}omp-sbx: failed to create sandbox${C_RST}"
         exit 1
@@ -203,14 +206,23 @@ else
     # Ignore a failed create: it usually means a stopped sandbox already holds
     # the name, and sbx exec starts a stopped sandbox anyway. Real errors show
     # up there.
-    if ! sbx create "${CREATE_OPTS[@]}" --name "$SANDBOX_NAME" \
+    if ! sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
         "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" >/dev/null 2>&1; then
       :
     else
       sleep 2
     fi
   fi
-  # Go through omp-init.sh, as an interactive session does, so a one-shot
-  # command cannot skip the workspace setup.
-  exec sbx exec -w /home/agent "$SANDBOX_NAME" omp-init.sh "$@"
+  # Go through the sandbox's entrypoint, as an interactive session does, so a
+  # one-shot command cannot skip the workspace setup.
+  #
+  # -i always, so a prompt piped in on stdin reaches omp. -t only on a real
+  # terminal: without a pseudo-tty omp sees a pipe on stdin and `omp --resume`
+  # (or any flag that opens the TUI) sits in "Reading prompt from piped stdin"
+  # waiting for an EOF that never comes.
+  EXEC_OPTS=(-i)
+  if [ -t 0 ] && [ -t 1 ]; then
+    EXEC_OPTS+=(-t)
+  fi
+  exec sbx exec "${EXEC_OPTS[@]}" -w /home/agent/workspace "$SANDBOX_NAME" omp-init.sh "$@"
 fi

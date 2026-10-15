@@ -10,5 +10,3 @@ additionalWorkspaces:
   # Host ~/.omp keeps sessions, skills and memories across restarts. It has
   # to exist: `sbx env create` prompts for a missing path, so CI hangs.
   - path: ${HOME}/.omp
-sandboxOptions:
-  template: omp-sbx:latest

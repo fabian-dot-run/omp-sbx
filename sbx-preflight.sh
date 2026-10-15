@@ -124,13 +124,16 @@ sandbox_name_for() {
   esac
 }
 
-# Removes a sandbox that was created from a different kit directory. Returns 0
-# when it removed one, so the caller can treat the sandbox as absent.
+# Removes a sandbox that was created from a different workload kit directory.
+# Returns 0 when it removed one, so the caller can treat the sandbox as absent.
 #
-# sbx records the kit at create time and keeps it, so passing --kit on a later
-# run changes nothing. A sandbox from another checkout therefore runs that kit's
-# spec.yaml - including startup hooks the current kit has already fixed - and
-# fails somewhere far from the cause. Recreating is the only way to repoint it.
+# sbx records the kit at create time and keeps it, so passing a kit reference on
+# a later run changes nothing. A sandbox from another checkout therefore runs
+# that kit's descriptor - including hooks the current kit has already fixed -
+# and fails somewhere far from the cause. Recreating is the only way to repoint
+# it. This only tracks the workload path, not attached mixins: v3 sandboxes
+# can't swap mixins in place anyway (sbx documents this), so a mixin-only
+# change (e.g. toggling oMLX) needs an explicit --new, same as upstream sbx.
 drop_stale_sandbox() {
   local name="$1" kit_dir="$2" recorded
   recorded="$(sbx inspect "$name" 2>/dev/null | awk '

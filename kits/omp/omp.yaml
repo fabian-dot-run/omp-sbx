@@ -1,0 +1,72 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: workload
+displayName: OMP
+description: The omp coding agent (oh-my-pi) — runs inside a Docker sbx sandbox.
+sourceUrl: https://omp.sh
+
+args:
+  version:
+    default: "18.6.1"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    buildArg: OMP_VERSION
+
+provides: ["omp@${{ kit.args.version }}"]
+
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+
+  # Model providers, package registries, docs/context providers, and omp's
+  # own self-update/release channel. Add the hosts a new provider needs here.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - api.anthropic.com:443
+          - api.openai.com:443
+          - openrouter.ai:443
+          - "*.openrouter.ai:443"
+          - opencode.ai:443
+          - "*.opencode.ai:443"
+          # omp release downloads, self-update, and git over HTTPS
+          - github.com:443
+          - api.github.com:443
+          - "*.githubusercontent.com:443"
+          - raw.githubusercontent.com:443
+          # Package registries (npm, pip, cargo)
+          - registry.npmjs.org:443
+          - pypi.org:443
+          - files.pythonhosted.org:443
+          # Docs and context providers
+          - "*.context7.com:443"
+          - code.visualstudio.com:443
+          - "*.cloudflare.com:443"
+          # Playwright browser downloads (agent-browser's Chromium)
+          - cdn.playwright.dev:443
+          - playwright.download.prss.microsoft.com:443
+
+  # `gh` CLI and `git push` over HTTPS. Store the token once on the host:
+  #   sbx secret set github --command 'gh auth token'
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub access for gh and git push
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        proxyManaged: true
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, scheme: basic, username: x-access-token}
+
+  # Without an explicit directory, agent-context@1 writes the profile as a
+  # sibling of wherever the raw workspace mount lands on the host - for a
+  # real project, that's the *parent* of the project directory, shared (and
+  # overwritten) across every sibling project. Pinning a sandbox-local
+  # directory avoids that collision.
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      filename: AGENTS.md
+      directory: /home/agent
+      contentFile: ./context.md

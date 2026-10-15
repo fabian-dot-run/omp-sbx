@@ -3,7 +3,7 @@
 # validation is on, not bypassed.
 #
 # Run it inside a sandbox:
-#   bash sbx-kit/verify-tls-trust.sh
+#   bash kits/omp/verify-tls-trust.sh
 #
 # It exits 0 only when every check passes.
 
@@ -85,7 +85,11 @@ fi
 _head "5b. Non-allowed domain blocked through proxy (${BLOCKED_HOST})"
 blocked_proxy=$(curl -sv --max-time 5 "https://${BLOCKED_HOST}" 2>&1) || true
 
-if echo "$blocked_proxy" | grep -qi "blocked by network policy"; then
+# Under the "balanced" policy default, a non-allow-listed host doesn't come
+# back as a hard block - it comes back "Approval required for <host>", a 403
+# from the proxy itself rather than the origin. Both mean the request never
+# reached the domain unapproved, so both count as the policy being enforced.
+if echo "$blocked_proxy" | grep -qi "blocked by network policy\|approval required for"; then
   _pass "https://${BLOCKED_HOST} blocked by sbx network policy (permissions.network.allow enforced)"
 else
   http_status=$(echo "$blocked_proxy" | grep -oE "HTTP/[0-9.]+ [0-9]+" | tail -1) || true
@@ -114,7 +118,7 @@ _head "6b. Non-allowed domain blocked without proxy env (${BLOCKED_HOST})"
 blocked_direct=$(env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
   curl -sv --max-time 5 "https://${BLOCKED_HOST}" 2>&1) || true
 
-if echo "$blocked_direct" | grep -qi "blocked by network policy"; then
+if echo "$blocked_direct" | grep -qi "blocked by network policy\|approval required for"; then
   _pass "https://${BLOCKED_HOST} blocked at network level without proxy env (policy enforced by sbx, not proxy config)"
 else
   http_status=$(echo "$blocked_direct" | grep -oE "HTTP/[0-9.]+ [0-9]+" | tail -1) || true
