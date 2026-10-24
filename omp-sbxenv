@@ -11,8 +11,8 @@
 # Use this for scripted or CI runs. For interactive work prefer omp-sbx: this
 # gives up three of its behaviors.
 #   - no recovery cascade after a force-quit, just create-or-reuse
-#   - no oMLX mixin: `sbx env` doesn't take a --kit flag the way `sbx run`
-#     does, so this path always runs the plain omp workload
+#   - no mixins at all: `sbx env` doesn't take a --kit flag the way `sbx run`
+#     does, so neither the oMLX mixin nor OMP_SBX_EXTRA_KITS applies here
 #   - `sbx env run` on an existing environment only re-applies env and MCP
 #     changes, so other .sbxenv.yaml edits need --new
 ###############################################################################
@@ -73,6 +73,19 @@ if $FORCE_NEW; then
   log "${C_DIM}omp-sbxenv: removing existing environment '$OMP_SBXENV_NAME' (--new)${C_RST}"
   sbx env rm "$KIT_DIR" --force >/dev/null 2>&1 || true
 fi
+
+# `sbx env` cannot attach a mixin, so a project that declares one runs without it
+# here. Say so instead of letting the declaration look like it took effect.
+for key in OMP_SBX_OMLX OMP_SBX_EXTRA_KITS; do
+  val="${!key-}"
+  if [ -z "$val" ] && [ -f "$(pwd)/.env" ]; then
+    val="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$(pwd)/.env" | head -1)"
+  fi
+  case "$(printf '%s' "$val" | tr 'A-Z' 'a-z')" in
+    "" | 0 | false | off | no) continue ;;
+  esac
+  log "${C_DIM}omp-sbxenv: $key is set, but sbx env has no --kit - this run has no mixins${C_RST}"
+done
 
 # ── Launch ───────────────────────────────────────────────────────────────────
 if [ "$#" -eq 0 ] && [ -t 0 ]; then

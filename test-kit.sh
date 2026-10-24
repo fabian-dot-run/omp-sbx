@@ -9,6 +9,8 @@
 #   ./test-kit.sh                run every check, clean up on exit
 #   TEST_KEEP=1 ./test-kit.sh    leave the test sandboxes running for inspection
 #   TEST_SKIP_OMLX=1 ./test-kit.sh   skip the oMLX mixin checks
+#   TEST_SKIP_SANDBOX=1 ./test-kit.sh  only the launcher/kit logic - creates no
+#                              sandbox, so it runs in seconds (and needs no build)
 #
 # Every check is independent and continues past a failure, so one run reports
 # everything that's wrong instead of stopping at the first problem. A log of
@@ -242,6 +244,164 @@ else
   skip "kit validate" "this sbx version has no 'sbx kit validate' subcommand"
 fi
 
+# ── Launcher kit wiring (no sandbox needed) ────────────────────────────────
+# `omp-sbx --dry-run` resolves mixins, kit args and mounts and prints the sbx
+# command without calling create, so these checks cost no build time and never
+# touch a real project - they run in a scratch cwd with a scratch mixin.
+log ""
+log "${C_BOLD}${C_CYAN}── launcher kit wiring ──${C_RST}"
+
+TMP_FAKE_MIXIN="$(mktemp -d "${TMPDIR:-/tmp}/omp-sbx-test-mixin.XXXXXX")"
+printf 'schemaVersion: "2"\nkind: mixin\nname: test-mixin\n' >"$TMP_FAKE_MIXIN/spec.yaml"
+TMP_LAUNCH_WS="$(mktemp -d "${TMPDIR:-/tmp}/omp-sbx-test-launchws.XXXXXX")"
+
+# Runs the launcher with --dry-run in the scratch cwd and captures everything.
+# DRY_RUN_ENV holds optional VAR=value assignments for one call; it splits on
+# spaces on purpose, since no test value here contains one.
+DRY_RUN_ENV=""
+dry_run() { (cd "$TMP_LAUNCH_WS" && env $DRY_RUN_ENV "$REPO_DIR/omp-sbx" --dry-run "$@" 2>&1); }
+
+# Passes when the assembled command contains the pattern, and prints the line it
+# matched, so a pass is verifiable in the log rather than just green. check()
+# supplies the label, so these helpers take the pattern first - anything else and
+# a pattern like "--kit" would be read as one of the launcher's own flags.
+dry_run_shows() {
+  local pattern="$1"; shift
+  local out
+  out="$(dry_run "$@")"
+  if [ $? -ne 0 ]; then
+    printf 'the dry run itself failed:\n%s' "$out"
+    return 1
+  fi
+  if ! printf '%s' "$out" | grep -qE -e "$pattern"; then
+    printf 'expected /%s/ in the assembled command, got:\n%s' "$pattern" "$out"
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -E -e "$pattern" | sed -n '1,2p'
+  return 0
+}
+
+# Passes when the assembled command does NOT contain the pattern - how a dropped
+# or overridden mixin or kit argument gets checked.
+dry_run_hides() {
+  local pattern="$1"; shift
+  local out
+  out="$(dry_run "$@")"
+  if [ $? -ne 0 ]; then
+    printf 'the dry run itself failed:\n%s' "$out"
+    return 1
+  fi
+  if printf '%s' "$out" | grep -qE -e "$pattern"; then
+    printf 'expected /%s/ to be absent, got:\n%s' "$pattern" "$out"
+    return 1
+  fi
+  return 0
+}
+
+# Passes when the launcher refuses, and names the problem in its message - a
+# missing or typo'd kit reference should fail here, not inside sbx create.
+dry_run_rejects() {
+  local pattern="$1"; shift
+  local out rc=0
+  out="$(dry_run "$@")" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'expected a refusal (exit != 0), the dry run succeeded:\n%s' "$out"
+    return 1
+  fi
+  if ! printf '%s' "$out" | grep -qE -e "$pattern"; then
+    printf 'refused, but the message does not name the problem (/%s/):\n%s' "$pattern" "$out"
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -E -e "$pattern" | sed -n '1,2p'
+  return 0
+}
+
+# Passes when --kit appears exactly <expected> times - both attached, duplicates
+# collapsed, nothing silently swallowed. "--kit " with the trailing space does not
+# match "--kit-arg".
+dry_run_kit_count() {
+  local expected="$1"; shift
+  local out count
+  out="$(dry_run "$@")"
+  if [ $? -ne 0 ]; then
+    printf 'the dry run itself failed:\n%s' "$out"
+    return 1
+  fi
+  count="$(printf '%s\n' "$out" | grep -oE -e '--kit ' | wc -l | tr -d ' ')"
+  if [ "$count" != "$expected" ]; then
+    printf 'expected %s --kit, got %s in:\n%s' "$expected" "$count" "$out"
+    return 1
+  fi
+  printf '%s --kit as expected\n' "$expected"
+  return 0
+}
+
+check "--dry-run assembles a plain create" dry_run_shows 'sbx create --name omp-'
+check "--kit REF is forwarded" dry_run_shows "--kit ${TMP_FAKE_MIXIN}" --kit "$TMP_FAKE_MIXIN"
+check "--kit=REF works too" dry_run_shows "--kit ${TMP_FAKE_MIXIN}" --kit="$TMP_FAKE_MIXIN"
+check "two --kit flags both attach" dry_run_kit_count 2 --kit "$TMP_FAKE_MIXIN" --kit "$OMLX_KIT_DIR"
+check "--kit-arg is forwarded" dry_run_shows "--kit-arg test-mixin.port=9787" --kit "$TMP_FAKE_MIXIN" --kit-arg test-mixin.port=9787
+check "--kit-arg=NAME=VALUE works too" dry_run_shows "--kit-arg test-mixin.port=9787" --kit "$TMP_FAKE_MIXIN" --kit-arg=test-mixin.port=9787
+check "omp flags still pass through" dry_run_shows 'mode      : omp -p --model=opus' -p --model=opus
+
+# .env: the project's own declaration, including the ~ a shell would expand.
+mkdir -p "$HOME/.omp-sbx-test-mixin-tilde" 2>/dev/null || true
+printf 'schemaVersion: "2"\nkind: mixin\nname: tilde-mixin\n' >"$HOME/.omp-sbx-test-mixin-tilde/spec.yaml"
+printf 'OMP_SBX_OMLX=1\nOMP_SBX_OMLX_PORT=8000\nOMP_SBX_EXTRA_KITS=~/.omp-sbx-test-mixin-tilde\nOMP_SBX_EXTRA_KIT_ARGS=tilde-mixin.port=9787\n' >"$TMP_LAUNCH_WS/.env"
+
+check "OMP_SBX_EXTRA_KITS from .env, ~ expanded" dry_run_shows "--kit ${OMLX_KIT_DIR} --kit ${HOME}/\.omp-sbx-test-mixin-tilde"
+check "OMP_SBX_EXTRA_KIT_ARGS from .env" dry_run_shows '--kit-arg tilde-mixin.port=9787'
+check "--kit-arg overrides the .env value for a key" dry_run_shows '--kit-arg tilde-mixin.port=1234' --kit "$TMP_FAKE_MIXIN" --kit-arg tilde-mixin.port=1234
+check "the overridden value appears only once" dry_run_hides 'tilde-mixin\.port=9787' --kit "$TMP_FAKE_MIXIN" --kit-arg tilde-mixin.port=1234
+check "duplicated --kit flags collapse" dry_run_kit_count 3 --kit "$TMP_FAKE_MIXIN" --kit "$HOME/.omp-sbx-test-mixin-tilde" --kit "$TMP_FAKE_MIXIN"
+DRY_RUN_ENV="OMP_SBX_EXTRA_KITS="
+check "exported empty drops the .env extra kit" dry_run_kit_count 2 --kit "$TMP_FAKE_MIXIN"
+check "the .env extra kit is really gone" dry_run_hides 'omp-sbx-test-mixin-tilde'
+DRY_RUN_ENV="OMP_SBX_OMLX= OMP_SBX_EXTRA_KITS="
+check "exported empty drops every mixin" dry_run_kit_count 1 --kit "$TMP_FAKE_MIXIN"
+DRY_RUN_ENV=""
+rm -rf "$TMP_LAUNCH_WS"/.env "$HOME/.omp-sbx-test-mixin-tilde"
+
+check "a missing --kit is refused with its path" dry_run_rejects 'does not exist' --kit "$TMP_LAUNCH_WS/nope-mixin"
+TMP_EMPTY_KIT="$(mktemp -d "${TMPDIR:-/tmp}/omp-sbx-test-empty.XXXXXX")"
+check "a dir with no kit descriptor is refused" dry_run_rejects 'no kit descriptor' --kit "$TMP_EMPTY_KIT"
+check "a bare --kit is refused" dry_run_rejects 'needs a kit reference' --kit
+check "a typo'd kit flag is refused, not passed to omp" dry_run_rejects 'unknown flag' --kits "$TMP_FAKE_MIXIN"
+rm -rf "$TMP_EMPTY_KIT"
+
+# ── Kit form hazards (sbx 0.49, both proven on a real host) ─────────────────
+# Two static checks on the kit descriptors, run before create because both fail
+# far from their cause otherwise:
+#   mount-shadow  - a kit that stages files into ~/.omp cannot coexist with the
+#                   host ~/.omp this launcher always mounts: create dies with
+#                   "failed to run sandbox container" and names nothing.
+#   v2-wipes-v3   - a v2 kit in the composition silently drops every v3 mixin's
+#                   image content (sbx: "mixin composition is accepted in the schema
+#                   but not yet applied by the runtime").
+TMP_V2_MIXIN="$(mktemp -d "${TMPDIR:-/tmp}/omp-sbx-test-v2.XXXXXX")"
+mkdir -p "$TMP_V2_MIXIN/files/home/.elsewhere"
+printf 'schemaVersion: "2"\nkind: mixin\nname: plain-v2\n' >"$TMP_V2_MIXIN/spec.yaml"
+touch "$TMP_V2_MIXIN/files/home/.elsewhere/f.txt"
+TMP_V2_OMP_MIXIN="$(mktemp -d "${TMPDIR:-/tmp}/omp-sbx-test-v2omp.XXXXXX")"
+mkdir -p "$TMP_V2_OMP_MIXIN/files/home/.omp/agent/skills/probe"
+printf 'schemaVersion: "2"\nkind: mixin\nname: v2-omp-mixin\n' >"$TMP_V2_OMP_MIXIN/spec.yaml"
+printf -- '---\nname: probe\ndescription: probe\n---\nhi\n' >"$TMP_V2_OMP_MIXIN/files/home/.omp/agent/skills/probe/SKILL.md"
+
+check "a v2 mixin beside a v3 one warns and names the mixin at risk" \
+  dry_run_shows 'v2 kit.*drops the staged files of the v3 mixin' --kit "$TMP_V2_MIXIN" --kit "$OMLX_KIT_DIR"
+check "the v3 mixin is still attached when it warns" dry_run_shows "--kit ${OMLX_KIT_DIR}" --kit "$TMP_V2_MIXIN" --kit "$OMLX_KIT_DIR"
+check "a v2 mixin alone does not warn" dry_run_hides 'v2 kit' --kit "$TMP_V2_MIXIN"
+check "two v3 mixins do not warn" dry_run_hides 'v2 kit|mount-shadow' --kit "$OMLX_KIT_DIR"
+check "a kit staging into ~/.omp is refused, naming the path" \
+  dry_run_rejects 'ships files under files/home/\.omp/' --kit "$TMP_V2_OMP_MIXIN"
+check "the refusal names the fix" dry_run_rejects 'v3 kit staging to /opt' --kit "$TMP_V2_OMP_MIXIN"
+DRY_RUN_ENV="OMP_SBX_ALLOW_HOME_OMP_KIT=1"
+check "OMP_SBX_ALLOW_HOME_OMP_KIT=1 lets the staging kit through" \
+  dry_run_shows "--kit ${TMP_V2_OMP_MIXIN}" --kit "$TMP_V2_OMP_MIXIN"
+check "and says it was allowed" dry_run_shows 'allowed by OMP_SBX_ALLOW_HOME_OMP_KIT' --kit "$TMP_V2_OMP_MIXIN"
+DRY_RUN_ENV=""
+rm -rf "$TMP_V2_MIXIN" "$TMP_V2_OMP_MIXIN"
+
 # ── Scratch fixtures ─────────────────────────────────────────────────────────
 # A throwaway workspace and a throwaway ~/.omp-equivalent, so this test never
 # touches the real project tree or the real shared ~/.omp config.
@@ -267,6 +427,9 @@ cleanup() {
   else
     sbx rm -f "$SANDBOX_1" >/dev/null 2>&1 || true
     sbx rm -f "$SANDBOX_2" >/dev/null 2>&1 || true
+    rm -rf "$TMP_FAKE_MIXIN" 2>/dev/null || true
+    rm -rf "$TMP_LAUNCH_WS" 2>/dev/null || true
+    rm -rf "$HOME/.omp-sbx-test-mixin-tilde" 2>/dev/null || true
   fi
   rm -rf "$TMP_WORKSPACE" "$TMP_OMP_PARENT"
 }
@@ -276,7 +439,9 @@ trap cleanup EXIT
 log ""
 log "${C_BOLD}${C_CYAN}── workload: ${SANDBOX_1} ──${C_RST}"
 
-if check_streaming "create workload sandbox" sbx create --name "$SANDBOX_1" "$KIT_DIR" "$TMP_WORKSPACE" "$TMP_OMP"; then
+if [ "${TEST_SKIP_SANDBOX:-}" = "1" ]; then
+  skip "workload sandbox checks" "TEST_SKIP_SANDBOX=1"
+elif check_streaming "create workload sandbox" sbx create --name "$SANDBOX_1" "$KIT_DIR" "$TMP_WORKSPACE" "$TMP_OMP"; then
   sleep 2
   check "omp binary runs" in_sandbox "$SANDBOX_1" "omp --version"
   # sbx@1 means the host runs omp-init.sh as a separate, on-demand launch of
@@ -332,8 +497,10 @@ else
 fi
 
 # ── Workload + oMLX mixin sandbox ───────────────────────────────────────────
-if [ "${TEST_SKIP_OMLX:-}" = "1" ]; then
-  skip "oMLX mixin checks" "TEST_SKIP_OMLX=1"
+OMLX_SKIP_REASON="TEST_SKIP_SANDBOX=1"
+if [ -n "${TEST_SKIP_OMLX:-}" ]; then OMLX_SKIP_REASON="TEST_SKIP_OMLX=1"; fi
+if [ "${TEST_SKIP_OMLX:-}" = "1" ] || [ "${TEST_SKIP_SANDBOX:-}" = "1" ]; then
+  skip "oMLX mixin checks" "$OMLX_SKIP_REASON"
 else
   log ""
   log "${C_BOLD}${C_CYAN}── workload + oMLX mixin: ${SANDBOX_2} ──${C_RST}"

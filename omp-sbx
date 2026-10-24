@@ -4,8 +4,15 @@
 #
 #   omp-sbx                 reconnect to this directory's sandbox, or create it
 #   omp-sbx --new           destroy it and start fresh
+#   omp-sbx --yes           skip the pre-launch pause
+#   omp-sbx --dry-run       print the sbx command and exit, touching nothing
+#   omp-sbx --kit DIR      attach another mixin (repeatable, consumed here)
+#   omp-sbx --kit-arg K=V  a value for a kit's own argument (repeatable)
 #   omp-sbx --version       passthrough omp flags
 #   omp-sbx "fix the bug"   one-shot prompt
+#
+# Mixins can also be declared per project in .env - OMP_SBX_EXTRA_KITS and
+# OMP_SBX_EXTRA_KIT_ARGS, see the mixin section below.
 #
 # The sandbox name comes from the directory name, so a second run from the
 # same cwd resumes the same omp session. $PWD is the workspace; $HOME/.omp
@@ -42,16 +49,119 @@ env_value() {
   printf '%s' "$val"
 }
 
+WORKSPACE_ENV="$(pwd)/.env"
+
+# A launcher setting comes from the exported environment when it is set at all -
+# even when empty - and from the project's .env otherwise. Exported-but-empty
+# winning over the file is what makes `OMP_SBX_EXTRA_KITS= omp-sbx` run without
+# the mixins the project declares, for that one launch.
+setting_value() {
+  local key="$1"
+  if [ -n "${!key+set}" ]; then
+    printf '%s' "${!key}"
+  elif [ -f "$WORKSPACE_ENV" ]; then
+    env_value "$key" "$WORKSPACE_ENV"
+  fi
+  return 0
+}
+
+# Splits a comma- or whitespace-separated setting into one item per line. A kit
+# reference never contains a space (git refs use #fragments, OCI refs colons), so
+# both separators are safe here.
+split_setting() {
+  local raw="${1//,/ }" item
+  (
+    set -f
+    for item in $raw; do
+      if [ -n "$item" ]; then printf '%s\n' "$item"; fi
+    done
+  )
+  return 0
+}
+
+# Expands a leading ~, which a .env value never gets a shell to do, and leaves
+# every other reference alone.
+expand_kit_ref() {
+  local ref="$1"
+  case "$ref" in
+    "~/"*) printf '%s' "$HOME/${ref#\~/}" ;;
+    "~")   printf '%s' "$HOME" ;;
+    *)     printf '%s' "$ref" ;;
+  esac
+  return 0
+}
+
+# Fails early on a local kit reference that isn't there. sbx's own message names
+# the reference formats it accepts and not the path you typo'd, which sends you
+# looking in the wrong place. Remote references can't be checked from here.
+validate_kit_ref() {
+  local ref="$1" label="${2:-kit}" found
+  case "$ref" in
+    *"://"* | git:* | oci:*) return 0 ;;
+  esac
+  if [ -f "$ref" ]; then
+    case "$ref" in
+      *.zip) return 0 ;;
+    esac
+    log "${C_RED}omp-sbx: ${label} is a file, but not a kit .zip: ${ref}${C_RST}"
+    return 1
+  fi
+  if [ ! -d "$ref" ]; then
+    log "${C_RED}omp-sbx: ${label} does not exist: ${ref}${C_RST}"
+    log "${C_DIM}A kit reference is a directory, a .zip, git+https://…, or an OCI image.${C_RST}"
+    return 1
+  fi
+  found="$(find "$ref" -maxdepth 1 \( -name '*.yaml' -o -name '*.yml' \) -print -quit 2>/dev/null)"
+  if [ -z "$found" ]; then
+    log "${C_RED}omp-sbx: ${label} has no kit descriptor (spec.yaml or <name>.yaml): ${ref}${C_RST}"
+    return 1
+  fi
+  return 0
+}
+
 # ── Parse flags ──────────────────────────────────────────────────────────────
+# --kit and --kit-arg are consumed here rather than passed to omp: sbx is the
+# one that takes mixins. They do what OMP_SBX_EXTRA_KITS / _KIT_ARGS do, for a
+# single run.
 FORCE_NEW=false
 SKIP_PAUSE=false
+DRY_RUN=false
 OMP_ARGS=()
-for arg in "$@"; do
-  case "$arg" in
-    --new)  FORCE_NEW=true ;;
-    --yes|-y) SKIP_PAUSE=true ;;
-    *)      OMP_ARGS+=("$arg") ;;
+CLI_KITS=()
+CLI_KIT_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --new)      FORCE_NEW=true ;;
+    --yes|-y)   SKIP_PAUSE=true ;;
+    --dry-run)  DRY_RUN=true ;;
+    --kit)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        log "${C_RED}omp-sbx: --kit needs a kit reference${C_RST}"
+        exit 1
+      fi
+      CLI_KITS+=("$2"); shift
+      ;;
+    --kit=*)    CLI_KITS+=("${1#--kit=}") ;;
+    --kit-arg)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        log "${C_RED}omp-sbx: --kit-arg needs a name=value pair${C_RST}"
+        exit 1
+      fi
+      CLI_KIT_ARGS+=("$2"); shift
+      ;;
+    --kit-arg=*) CLI_KIT_ARGS+=("${1#--kit-arg=}") ;;
+    -*)
+      # --kit / --kit-arg are handled above, so a kit-ish flag reaching here is a
+      # typo - and omp would just fail on an unknown flag of its own.
+      if printf '%s' "$1" | grep -q '^--kit'; then
+        log "${C_RED}omp-sbx: unknown flag $1 - the kit flags are --kit REF and --kit-arg NAME=VALUE${C_RST}"
+        exit 1
+      fi
+      OMP_ARGS+=("$1")
+      ;;
+    *)          OMP_ARGS+=("$1") ;;
   esac
+  shift
 done
 if [ ${#OMP_ARGS[@]} -gt 0 ]; then set -- "${OMP_ARGS[@]}"; else set --; fi
 
@@ -89,23 +199,134 @@ if [ -f "$(pwd)/.git" ]; then
   fi
 fi
 
-# ── oMLX mixin (opt-in) ──────────────────────────────────────────────────────
-# A project turns it on with OMP_SBX_OMLX=1 in its .env. Attaching the mixin
+# ── Mixins: oMLX + extra kits (opt-in) ─────────────────────────────────────
+# A project turns oMLX on with OMP_SBX_OMLX=1 in its .env. Attaching the mixin
 # is the opt-in itself - this just reads the project's existing toggle so the
 # .env workflow doesn't change even though the mechanism (a --kit) does.
+#
+# OMP_SBX_EXTRA_KITS is the same mechanism for any other mixin: a comma-separated
+# list of kit references, each forwarded as its own --kit. It exists because sbx
+# has no omp agent for some kits to attach to - a goversbx mixin, say, has to
+# ride on top of this workload kit:
+#
+#   # .env
+#   OMP_SBX_EXTRA_KITS=~/src/goversbx/sandbox-kit/kits/goversbx-omp
+#   OMP_SBX_EXTRA_KIT_ARGS=goversbx-omp.daemonPort=9787
+#
+# The command line adds to what the project declares instead of replacing it, so
+# `omp-sbx --kit ./another-mixin` keeps oMLX when the .env turns it on.
+MIXIN_REFS=()
+MIXIN_ARGS=()
+OMLX_ON=false
+
+case "$(setting_value OMP_SBX_OMLX)" in
+  1|true|on|yes)
+    OMLX_ON=true
+    MIXIN_REFS+=("$OMLX_KIT_DIR")
+    OMLX_PORT="$(setting_value OMP_SBX_OMLX_PORT)"
+    if [ -n "$OMLX_PORT" ]; then
+      MIXIN_ARGS+=("omlx-mixin.port=$OMLX_PORT")
+    fi
+    ;;
+esac
+
+while IFS= read -r ref; do
+  if [ -n "$ref" ]; then MIXIN_REFS+=("$ref"); fi
+done <<EOF
+$(split_setting "$(setting_value OMP_SBX_EXTRA_KITS)")
+EOF
+
+while IFS= read -r arg; do
+  if [ -n "$arg" ]; then MIXIN_ARGS+=("$arg"); fi
+done <<EOF
+$(split_setting "$(setting_value OMP_SBX_EXTRA_KIT_ARGS)")
+EOF
+
+if [ ${#CLI_KITS[@]} -gt 0 ]; then
+  for ref in "${CLI_KITS[@]}"; do MIXIN_REFS+=("$ref"); done
+fi
+if [ ${#CLI_KIT_ARGS[@]} -gt 0 ]; then
+  for arg in "${CLI_KIT_ARGS[@]}"; do MIXIN_ARGS+=("$arg"); done
+fi
+
+# Expand ~ (a .env value has no shell to do it), check each reference exists, and
+# drop duplicates - sbx refuses the same mixin twice, and naming one in .env while
+# also passing --kit is a normal thing to do.
+RESOLVED_MIXINS=()
+for ref in ${MIXIN_REFS[@]+"${MIXIN_REFS[@]}"}; do
+  ref="$(expand_kit_ref "$ref")"
+  if ! validate_kit_ref "$ref" "mixin"; then
+    exit 1
+  fi
+  known=false
+  for seen in ${RESOLVED_MIXINS[@]+"${RESOLVED_MIXINS[@]}"}; do
+    if [ "$seen" = "$ref" ]; then known=true; break; fi
+  done
+  if ! $known; then RESOLVED_MIXINS+=("$ref"); fi
+done
+
 KIT_OPTS=()
-WORKSPACE_ENV="$(pwd)/.env"
-if [ -f "$WORKSPACE_ENV" ]; then
-  OMLX_OPT="$(env_value OMP_SBX_OMLX "$WORKSPACE_ENV")"
-  case "$OMLX_OPT" in
-    1|true|on|yes)
-      KIT_OPTS+=(--kit "$OMLX_KIT_DIR")
-      OMLX_PORT="$(env_value OMP_SBX_OMLX_PORT "$WORKSPACE_ENV")"
-      if [ -n "$OMLX_PORT" ]; then
-        KIT_OPTS+=(--kit-arg "omlx-mixin.port=$OMLX_PORT")
-      fi
-      ;;
-  esac
+for ref in ${RESOLVED_MIXINS[@]+"${RESOLVED_MIXINS[@]}"}; do
+  KIT_OPTS+=(--kit "$ref")
+done
+# One value per argument name, last one wins, first-seen order kept: .env carries
+# the project's default and --kit-arg overrides it for this run. sbx accepts the
+# same name twice, but the resolved set is what gets forwarded.
+RESOLVED_ARGS=()
+if [ ${#MIXIN_ARGS[@]} -gt 0 ]; then
+  while IFS= read -r arg; do
+    if [ -n "$arg" ]; then RESOLVED_ARGS+=("$arg"); fi
+  done <<EOF
+$(printf '%s\n' "${MIXIN_ARGS[@]}" | awk -F= 'length($0) && length($1) {
+  if (!($1 in seen)) { order[++n] = $1; seen[$1] = 1 }
+  val[$1] = substr($0, index($0, "=") + 1)
+} END { for (i = 1; i <= n; i++) printf "%s=%s\n", order[i], val[order[i]] }')
+EOF
+fi
+for arg in ${RESOLVED_ARGS[@]+"${RESOLVED_ARGS[@]}"}; do
+  KIT_OPTS+=(--kit-arg "$arg")
+done
+
+# ── Kit form check (before create) ───────────────────────────────────────────
+# sbx 0.49 has two kit-form hazards that both fail far from their cause, so they
+# get checked here, on the descriptors, before a single container starts:
+#
+#   mount-shadow  this launcher always mounts the host ~/.omp (see MOUNTS). A kit
+#                 that stages files into it - v2's files/home/.omp/**, or a v3
+#                 dockerfile COPY into /home/agent/.omp - then fails create with
+#                 "failed to run sandbox container", which names nothing. Refused
+#                 here instead; OMP_SBX_ALLOW_HOME_OMP_KIT=1 lets it through.
+#   v2-wipes-v3   a v2 kit in the composition resets every v3 kit's image content
+#                 to the workload base. The sandbox starts and looks fine - the v3
+#                 kit's env, network and hooks still apply, only its files are gone -
+#                 so this warns rather than refusing: the fix is in the other kit.
+#                 See docs/handoff-goversbx-omp-v3.md in the goversbx repo.
+if [ ${#RESOLVED_MIXINS[@]} -gt 0 ] || [ -n "$(kit_schema_version "$KIT_DIR")" ]; then
+  RISKS="$(kit_composition_risks "$KIT_DIR" ${RESOLVED_MIXINS[@]+"${RESOLVED_MIXINS[@]}"})"
+  while IFS=$'\t' read -r kind ref detail; do
+    [ -n "$kind" ] || continue
+    case "$kind" in
+      mount-shadow)
+        if [ "${OMP_SBX_ALLOW_HOME_OMP_KIT:-}" = 1 ]; then
+          log "${C_YELLOW}omp-sbx: $ref ${C_DIM}${detail}${C_RST} ${C_YELLOW}- allowed by OMP_SBX_ALLOW_HOME_OMP_KIT=1${C_RST}"
+          continue
+        fi
+        log "${C_RED}omp-sbx: $ref ${detail}${C_RST}"
+        log "${C_DIM}The host ~/.omp is mounted into every sandbox this launcher creates, so sbx"
+        log "would fail the create with 'failed to run sandbox container'.${C_RST}"
+        log "${C_DIM}Fix: ship the payload outside $HOME (a v3 kit staging to /opt/..., installing"
+        log "the skill at startup), or run with OMP_SBX_ALLOW_HOME_OMP_KIT=1 to try anyway.${C_RST}"
+        exit 1
+        ;;
+      v2-wipes-v3)
+        log "${C_YELLOW}omp-sbx: $ref is a v2 kit - ${detail}${C_RST}"
+        log "${C_DIM}  the v3 kit's network policy, env and startup hooks still apply - only its files are gone${C_RST}"
+        log "${C_DIM}  sbx: 'mixin composition is accepted in the schema but not yet applied by the runtime'${C_RST}"
+        ;;
+    esac
+  done <<EOF
+$RISKS
+EOF
 fi
 
 # ── Sandbox name (per-directory) ─────────────────────────────────────────────
@@ -130,6 +351,24 @@ if $EXISTS && drop_stale_sandbox "$SANDBOX_NAME" "$KIT_DIR"; then
   EXISTS=false
 fi
 
+# The one command every create path uses, so --dry-run prints what would really
+# run rather than an approximation of it.
+CREATE_CMD=(sbx create --name "$SANDBOX_NAME" ${KIT_OPTS[@]+"${KIT_OPTS[@]}"} \
+  "$KIT_DIR" "$WORKDIR" ${MOUNTS[@]+"${MOUNTS[@]}"})
+
+# Mixins other than oMLX, for the banner.
+EXTRA_MIXINS=()
+for ref in ${RESOLVED_MIXINS[@]+"${RESOLVED_MIXINS[@]}"}; do
+  if [ "$ref" != "$OMLX_KIT_DIR" ]; then EXTRA_MIXINS+=("$ref"); fi
+done
+
+print_cmd() {
+  local a
+  printf '  ' >&2
+  for a in "$@"; do printf '%q ' "$a" >&2; done
+  printf '\n' >&2
+}
+
 # ── Banner ───────────────────────────────────────────────────────────────────
 log "${C_BOLD}${C_CYAN}╭─ omp-sbx ─────────────────────────────────────────────────╮${C_RST}"
 log "${C_CYAN}│${C_RST} kit       : ${KIT_DIR}"
@@ -138,8 +377,14 @@ log "${C_CYAN}│${C_RST} config    : ${HOME}/.omp  ${C_DIM}(shared, via symlink
 if [ -n "${MAIN_REPO_ROOT:-}" ]; then
   log "${C_CYAN}│${C_RST} main repo : ${MAIN_REPO_ROOT}  ${C_DIM}(linked worktree, mounted rw)${C_RST}"
 fi
-if [ ${#KIT_OPTS[@]} -gt 0 ]; then
-  log "${C_CYAN}│${C_RST} mixin     : oMLX  ${C_DIM}(${OMLX_KIT_DIR})${C_RST}"
+if $OMLX_ON; then
+  log "${C_CYAN}│${C_RST} oMLX      : ${C_GREEN}on${C_RST}  ${C_DIM}(${OMLX_KIT_DIR})${C_RST}"
+fi
+if [ ${#EXTRA_MIXINS[@]} -gt 0 ]; then
+  log "${C_CYAN}│${C_RST} extra kits: ${C_YELLOW}$(printf '%s, ' "${EXTRA_MIXINS[@]}" | sed 's/, $//')${C_RST}"
+fi
+if [ ${#RESOLVED_ARGS[@]} -gt 0 ]; then
+  log "${C_CYAN}│${C_RST} kit args  : ${C_DIM}$(printf '%s  ' "${RESOLVED_ARGS[@]}" | sed 's/ $//')${C_RST}"
 fi
 log "${C_CYAN}│${C_RST} sandbox   : ${SANDBOX_NAME}  ${C_DIM}($([ "$EXISTS" = true ] && echo 'resuming' || echo 'new'))${C_RST}"
 if [ "$#" -eq 0 ]; then
@@ -149,6 +394,54 @@ else
 fi
 log "${C_BOLD}${C_CYAN}╰─ starting omp inside the sbx sandbox ──────────────────────╯${C_RST}"
 log ""
+
+# ── Mixin drift ──────────────────────────────────────────────────────────────
+# sbx keeps the kit list a sandbox was created with, and a mixin that ships files
+# cannot be added afterwards (sbx kit add refuses those). Recreating would also
+# throw away whatever the agent installed inside the container, so this only says
+# so - applying it stays an explicit --new.
+if $EXISTS && [ ${#RESOLVED_MIXINS[@]} -gt 0 ]; then
+  DRIFT="$(kit_mixin_drift "$SANDBOX_NAME" "$KIT_DIR" "${RESOLVED_MIXINS[@]}")" || true
+  if [ -n "$DRIFT" ]; then
+    log "${C_YELLOW}omp-sbx: this sandbox's mixin set differs from this launch${C_RST}"
+    while IFS=$'\t' read -r kind ref; do
+      [ -n "$kind" ] || continue
+      case "$kind" in
+        missing) log "${C_YELLOW}  not attached  : ${ref}${C_RST}"
+                 log "${C_DIM}                 sbx cannot add a kit that ships files to a running sandbox${C_RST}" ;;
+        stale)   log "${C_YELLOW}  still attached: ${ref}${C_RST}"
+                 log "${C_DIM}                 no longer requested by .env or the command line${C_RST}" ;;
+      esac
+    done <<EOF
+$DRIFT
+EOF
+    log "${C_DIM}apply it with: omp-sbx --new${C_RST}"
+    log ""
+  fi
+fi
+
+# ── Dry run ──────────────────────────────────────────────────────────────────
+if $DRY_RUN; then
+  if $EXISTS; then
+    log "${C_GREEN}would attach${C_RST} the existing sandbox - kits come from its own spec:"
+    print_cmd sbx run --name "$SANDBOX_NAME"
+    RECORDED="$(recorded_kits "$SANDBOX_NAME")"
+    if [ -n "$RECORDED" ]; then
+      log "${C_DIM}recorded kits:${C_RST}"
+      while IFS= read -r ref; do
+        if [ -n "$ref" ]; then log "${C_DIM}  ${ref}${C_RST}"; fi
+      done <<EOF
+$RECORDED
+EOF
+    fi
+  else
+    log "${C_GREEN}would create${C_RST}, then attach:"
+    print_cmd "${CREATE_CMD[@]}"
+    print_cmd sbx run --name "$SANDBOX_NAME"
+  fi
+  exit 0
+fi
+
 # ── Launch ───────────────────────────────────────────────────────────────────
 # Interactive mode creates and attaches in separate steps, with a pause in
 # between, because attaching hands the screen to omp and any sbx warning from
@@ -158,8 +451,7 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     # `sbx ls` can omit a stopped sandbox, so a name collision here means the
     # sandbox does exist (a force-quit left it stopped) and attaching will
     # find it. Any other failure is real.
-    if create_out="$(sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
-        "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" 2>&1)"; then
+    if create_out="$("${CREATE_CMD[@]}" 2>&1)"; then
       if [ -n "$create_out" ]; then printf '%s\n' "$create_out" >&2; fi
       # Let the entrypoint finish its symlinks.
       sleep 2
@@ -192,8 +484,7 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     if ! sbx run --name "$SANDBOX_NAME" 2>&1; then
       log "${C_DIM}omp-sbx: sandbox unresponsive, recreating...${C_RST}"
       sbx rm -f "$SANDBOX_NAME" >/dev/null 2>&1 || true
-      if ! sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
-          "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" 2>&1; then
+      if ! "${CREATE_CMD[@]}" 2>&1; then
         log "${C_RED}omp-sbx: failed to create sandbox${C_RST}"
         exit 1
       fi
@@ -206,8 +497,7 @@ else
     # Ignore a failed create: it usually means a stopped sandbox already holds
     # the name, and sbx exec starts a stopped sandbox anyway. Real errors show
     # up there.
-    if ! sbx create --name "$SANDBOX_NAME" "${KIT_OPTS[@]+"${KIT_OPTS[@]}"}" \
-        "$KIT_DIR" "$WORKDIR" "${MOUNTS[@]}" >/dev/null 2>&1; then
+    if ! "${CREATE_CMD[@]}" >/dev/null 2>&1; then
       :
     else
       sleep 2

@@ -46,6 +46,9 @@ echo "alias omp='omp-sbx'" >> ~/.zshrc
 omp                    # interactive TUI (cwd = workspace, ~/.omp shared)
 omp --new              # destroy + create fresh sandbox
 omp --yes              # skip the pre-launch "press any key" pause
+omp --dry-run          # print the sbx command it would run, touch nothing
+omp --kit ./mixin     # attach another mixin kit for this run (repeatable)
+omp --kit-arg k.v=1  # a value for a kit's own argument (repeatable)
 omp --version          # passthrough flags to omp
 omp "fix the bug"      # one-shot prompt
 ```
@@ -58,10 +61,12 @@ omp "fix the bug"      # one-shot prompt
 | Entrypoint | `kits/omp/omp-init.sh` | Finishes `~/.omp` symlinking, wires the MCP gateway, loads any mixin extensions, execs omp |
 | Env (experimental) | `kits/omp/.sbxenv.yaml` + `omp-sbxenv` | Declarative alternative launcher for scripted/CI use — see [Scripted / CI use](#scripted--ci-use-experimental) |
 | Launcher | `omp-sbx` | Wrapper handling banner, sandbox lifecycle, resume vs new |
+| Kit helpers | `sbx-preflight.sh` | Sandbox naming, stale-kit detection, reading the kits sbx recorded |
 | MCP import | `omp-sbx-mcp-import` | Registers Claude Code's MCP servers with sbx - see [MCP servers](#mcp-servers-from-claude-code) |
 | MCP gateway | `kits/omp/omp-init.sh` | Always-on wiring that connects omp to the sandbox's MCP gateway |
 | Browser CLI | `kits/omp/omp.dockerfile` | Installs `agent-browser` (replaces Puppeteer, which can't spawn in sbx) |
 | oMLX mixin | `kits/omlx-mixin/` | Opt-in v3 mixin kit for the host's local MLX models - see [Local models (oMLX)](#local-models-on-the-host-omlx) |
+| Extra kits | `OMP_SBX_EXTRA_KITS` in `.env` | Any other mixin kit on top of this workload - see [Extra kits](#extra-kits-omp_sbx_extra_kits) |
 
 ### Config sharing
 
@@ -207,6 +212,62 @@ Changing the `.env` takes effect on the next launch (it's read fresh by the
 launcher each time, to decide whether to attach the mixin). Changing the
 mixin itself needs `omp --new`.
 
+### Extra kits (`OMP_SBX_EXTRA_KITS`)
+
+The oMLX mixin is one instance of a general hook: any mixin kit can ride on top
+of this workload kit. That matters because **sbx has no omp agent** — a mixin
+written for omp otherwise has nothing to attach to. Declare it in the project's
+`.env`, or pass it on the command line:
+
+```bash
+# .env — comma-separated, ~ is expanded, each entry becomes its own --kit
+OMP_SBX_EXTRA_KITS=~/src/goversbx/sandbox-kit/kits/goversbx-omp
+OMP_SBX_EXTRA_KIT_ARGS=goversbx-omp.daemonPort=9787
+```
+
+```bash
+omp-sbx --kit ~/src/goversbx/sandbox-kit/kits/goversbx-omp   # same, this run only
+omp-sbx --dry-run                                             # show the assembled command
+```
+
+- **A `--kit` on the command line adds to `.env` rather than replacing it.** Kit
+  arguments resolve last-one-wins per name, so `--kit-arg` overrides the `.env`
+  value for the same key.
+- **Exported beats the file.** Both variables are read from the exported environment
+  when they are set at all, so `OMP_SBX_EXTRA_KITS= omp-sbx` runs without the
+  mixins the project declares. `OMP_SBX_OMLX` follows the same rule.
+- **Local references are checked before anything gets created.** A path that does
+  not exist, or a directory with no `spec.yaml`/`<name>.yaml`, fails there instead
+  of inside a sbx error about reference formats. `git+https://…`, `oci://…` and
+  `.zip` references go straight to sbx.
+- **Mixins are fixed at create time.** sbx records the kit list and reads it back
+  on re-attach, and `sbx kit add` refuses kits that ship files. When the requested
+  set differs from what the sandbox recorded, the launcher prints what is missing or
+  still attached and leaves the recreate to `omp --new` — rebuilding the container
+  also throws away whatever the agent installed inside it, so that stays your call.
+- **Duplicates are dropped:** naming a kit in `.env` and also passing `--kit` sends it
+  once.
+- **Kit *form* is checked too, because sbx 0.49 has two silent failure modes here.**
+  Both are read off the descriptors before `sbx create`, so they name the kit instead of
+  failing somewhere far away:
+  - **Refused:** a kit that stages files into `~/.omp` — v2's `files/home/.omp/**`, or a
+    v3 dockerfile `COPY` into `/home/agent/.omp`. This launcher mounts your real
+    `~/.omp` into every sandbox, and such a kit then dies at create with
+    `error: failed to run sandbox container` (verified on sbx 0.49.1 with a single
+    `SKILL.md` in the kit). The fix belongs in that kit: stage outside `$HOME` — a v3
+    kit staging to `/opt/…` and installing the payload at startup. Override with
+    `OMP_SBX_ALLOW_HOME_OMP_KIT=1` if you know better.
+  - **Warned:** a **v2** kit next to a **v3** mixin. sbx resets the composed image to
+    the workload base, so the v3 mixin's files silently disappear while its network
+    policy, env vars and startup hooks keep applying — the classic symptom is "the other
+    kit's feature is just missing". sbx says it itself: *"mixin composition is accepted
+    in the schema but not yet applied by the runtime."* The launcher attaches anyway
+    (the fix is upstream, not yours to make), it just tells you which mixin loses its
+    files.
+
+  Practical consequence today: `goversbx-omp` is still a v2 kit, so until that port
+  lands it is refused here — see `~/src/goversbx/docs/specs/0002-goversbx-omp-kit-v3/`.
+
 ### LSP servers
 
 The template ships with language servers for Python (`pyright`), TypeScript/JavaScript (`typescript-language-server`), Bash (`bash-language-server`), and Go (`gopls`).
@@ -301,8 +362,9 @@ placeholders for real.
   create-or-reuse.
 - No `~/.config/gh` forwarding (`omp-sbx` doesn't do this either anymore —
   see [GitHub auth forwarding](#github-auth-forwarding)).
-- No oMLX mixin: `sbx env` has no `--kit` equivalent, so this path always
-  runs the plain omp workload.
+- No mixins at all: `sbx env` has no `--kit` equivalent, so neither the oMLX mixin
+  nor `OMP_SBX_EXTRA_KITS` applies. The launcher logs that when either is set
+  rather than letting the declaration look like it took effect.
 - Re-running `sbx env run` on an existing environment only re-applies
   env/MCP changes; other `.sbxenv.yaml` edits need `--new`.
 
