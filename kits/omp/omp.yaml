@@ -65,6 +65,14 @@ capabilities:
   # real project, that's the *parent* of the project directory, shared (and
   # overwritten) across every sibling project. Pinning a sandbox-local
   # directory avoids that collision.
+  # Skills come from sbx's own store, mounted read-only at omp's skills path:
+  #   sbx skills add <repo> --skill <name>   /   sbx skills import <dir>
+  # The kit ships no skills and copies none at startup. Read-only means each
+  # sandbox may still add its own skills beside the shared set.
+  - type: com.docker.sandbox/agent-skills@1
+    config:
+      path: /home/agent/.omp/agent/skills
+
   - type: com.docker.sandbox/agent-context@1
     config:
       filename: AGENTS.md

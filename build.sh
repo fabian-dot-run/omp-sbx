@@ -27,10 +27,18 @@ else
   C_DIM=''; C_CYAN=''; C_YELLOW=''; C_RED=''; C_GREEN=''; C_BOLD=''; C_RST=''
 fi
 
-# ── Preflight ───────────────────────────────────────────────────────────────
-# shellcheck source=sbx-preflight.sh
-source "$DIR/sbx-preflight.sh"
-ensure_sbx "build.sh"
+# ── sbx presence ────────────────────────────────────────────────────────────
+# A pointer, not an installer: sbx ships per-platform instructions of its own
+# and this repo should not be in the package-manager business.
+if ! command -v sbx >/dev/null 2>&1; then
+  echo "build.sh: sbx CLI not found." >&2
+  case "$(uname -s)" in
+    Darwin)         echo "  brew install docker/tap/sbx && sbx login" >&2 ;;
+    MINGW*|MSYS*|CYGWIN*) echo "  winget install -h Docker.sbx && sbx login" >&2 ;;
+    *)              echo "  see https://github.com/docker/sbx" >&2 ;;
+  esac
+  exit 1
+fi
 
 CURRENT_VERSION="$(sed -n 's/^    default: "\([0-9.]*\)"/\1/p' "$KIT_YAML" | head -1)"
 CURRENT_VERSION="${CURRENT_VERSION:?could not read the current pinned version from $KIT_YAML}"

@@ -83,6 +83,15 @@ RUN chmod +x /usr/local/bin/omp-init.sh
 # is explicit (not left to umask) because a mixin merging its own directory
 # entry at this same path can otherwise reset it to root-only.
 RUN mkdir -p /opt/omp-sbx/extensions && chmod -R 0755 /opt/omp-sbx && chown -R agent:agent /opt/omp-sbx
+
+# Own the config dir's parents *before* sbx mounts inside them. The kit's
+# agent-skills@1 capability mounts the shared skills store at
+# ~/.omp/agent/skills, and sbx creates the parent directories for that mount as
+# root - which left omp unable to mkdir ~/.omp/natives and fail at startup with
+# "Failed to load pi_natives native addon for linux-arm64". Creating them here,
+# as agent, is what keeps omp able to write its own config.
+RUN mkdir -p /home/agent/.omp/agent/skills /home/agent/.omp/natives && \
+    chown -R agent:agent /home/agent/.omp && chmod 0755 /home/agent/.omp
 USER agent
 
 # ── Environment ───────────────────────────────────────────────────────────────

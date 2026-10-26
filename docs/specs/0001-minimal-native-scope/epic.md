@@ -1,7 +1,9 @@
 # Spec 0001 (draft): reduce omp-sbx to a minimum on native sbx primitives
 
-Status: **draft — needs acceptance before any code is deleted**
-Measured on: `sbx v0.49.2` (host), 2026-10-25
+Status: **accepted scope, launcher deleted 2026-10-26** — `omp-sbx`,
+`omp-sbxenv`, `omp-sbx-mcp-import`, `sbx-preflight.sh` and the
+`kits/omp/.sbxenv.yaml` template are gone (~1 330 lines). Kit + tests remain.
+`sbx v0.49.2` (host), 2026-10-25
 
 ## Why
 
@@ -92,19 +94,39 @@ read-only by `agent-skills@1` — no kit `files/`, no startup copy.
 
 ## Open questions
 
-1. **Delete the launcher, or keep a ~40-line wrapper?** Native `sbx env run .`
-   appears to cover it; a wrapper only buys muscle memory.
+1. ~~Delete the launcher, or keep a ~40-line wrapper?~~ **Deleted.** `sbx env
+   run .` / `sbx create kits/omp "$PWD"` are the interface; README documents them.
 2. **`--static-mcp` for goversbx**: registered fine host-side, but does the
    gateway forward the `X-Goversbx-Sandbox-Name` placeholder, and does omp
    pick the gateway up? Unverified — decides whether `goversbx-omp` can be
    deleted outright (and spec 0002 with it).
+   Note: the gateway URL *is* present in every sandbox
+   (`MCP_GATEWAY_URL=http://mcp-gateway.docker.internal/mcp`).
 3. **Spec 0002 survives only for blocker A.** If goversbx's skill and MCP
    server both move to native store + static MCP, the v3 port is moot.
-4. **Sessions/credentials**: per-sandbox `~/.omp` means re-auth per sandbox
-   unless `sbx secret` / `credential@1` wires the key. Which do you want?
+4. ~~Sessions/credentials~~ **partly open**: per-sandbox `~/.omp` means re-auth
+   per sandbox. Only `github` is wired via `credential@1` today; an Anthropic
+   key still needs `sbx secret`.
 5. **CA refresh (v0.49.2)**: eMudhra CA compromise means existing sandboxes
    carry stale trust anchors — recreate with `--pull always`. Fold into the
    migration step?
+
+## Found while implementing (not in the original plan)
+
+Adding `agent-skills@1` at `~/.omp/agent/skills` **broke omp startup**:
+
+```
+EACCES: permission denied, mkdir '/home/agent/.omp/natives'
+error: Failed to load pi_natives native addon for linux-arm64.
+```
+
+sbx creates the parent directories of a mount point as **root**, so mounting
+inside `~/.omp/agent` left omp unable to write its own config dir. Fixed by
+pre-creating `~/.omp/agent/skills` and `~/.omp/natives` as `agent` in the
+image. The `--plugin-dir` stack trace was the same cause, not a second bug.
+
+Lesson recorded: a mount target inside the agent's config dir needs its parents
+owned by the agent **in the image**, or the agent cannot use that dir at all.
 
 ## Blocked housekeeping
 
