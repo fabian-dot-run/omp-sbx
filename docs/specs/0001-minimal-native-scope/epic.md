@@ -38,6 +38,8 @@ scope.
 | 7 | **blocker A** (v2 kit wipes v3 mixin image content) | **STILL BROKEN on 0.49.2** — `/opt/omp-sbx/extensions/omlx-provider.ts` missing, v2 file survived |
 | 8 | `omp` is a built-in agent | **FALSE** — the workload kit stays |
 | 9 | `sbx template save` local | exists, needs `--force` when non-tty; `--description`/`--capture-mode` are cloud-only |
+| 10 | `sbx kit add` a **v2** kit onto the v3 omp sandbox | **refused outright** — `cannot mix v3 kits with v1/v2 kits in one sandbox; compositions are single-format`. So `goversbx-omp` (v2) can never join an omp sandbox by any route |
+| 11 | `sbx kit add` a **v3** kit needing new permissions | prints the permission diff, then `stdin is not a terminal; pass --force` — **but `kit add` has no `--force` flag** and piping `y` does not work. Not scriptable |
 
 Note: the earlier blocker-A evidence was recorded as "0.49.1". The host is
 `v0.49.2` and it reproduces there, so it is current, not stale.
