@@ -2,19 +2,19 @@
 ###############################################################################
 # omp kit - v3 sandbox workload for the omp coding agent.
 #
-# The base image (docker/sandbox-templates:shell-nightly) supplies Ubuntu, the
-# non-root `agent` user, Node, Python, Go, Java, git and the sbx microVM
-# security model. This adds the omp binary, bun, uv, LSP servers,
-# agent-browser and the dev tools the shell template leaves out.
+# The base image (docker.io/sbx/shell-image, Debian 13 - the published v3
+# shell base since sbx v0.51) supplies the non-root `agent` user, Node,
+# Python, git, curl and sudo. This adds Go, gh, the omp binary, bun, uv, LSP
+# servers, agent-browser and the dev tools the shell image leaves out.
 ###############################################################################
 
-FROM docker/sandbox-templates:shell-nightly
+FROM docker.io/sbx/shell-image:latest
 
 USER root
 
 # ── Dev tools and Chromium's shared libraries ────────────────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      fd-find fzf sqlite3 build-essential pkg-config libssl-dev \
+      fd-find fzf sqlite3 build-essential pkg-config libssl-dev golang-go gh \
       unzip xz-utils file less procps \
       libglib2.0-0t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
       libxcb1 libxkbcommon0 libasound2t64 libgbm1 libx11-6 libxext6 \

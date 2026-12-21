@@ -1,8 +1,10 @@
 ## Sandbox environment
 
-You are running inside a Docker sbx sandbox (microVM). Your configs (`~/.omp`)
-are bind-mounted from the host — agent.db, managed-skills, memories, and
-sessions persist across sandbox restarts.
+You are running inside a Docker sbx sandbox (microVM). `~/.omp` is local to
+this sandbox: config, sessions and memories survive `sbx stop`/`start` but are
+deleted with `sbx rm`. Nothing from the host's `~/.omp` is shared.
+`~/.omp/agent/skills` is the host's shared sbx skills store, mounted
+read-only; add sandbox-only skills beside it, not inside it.
 
 GitHub authentication is proxy-managed: `gh` CLI commands work directly, and
 `git push` over HTTPS uses the same credential (no separate token or SSH setup

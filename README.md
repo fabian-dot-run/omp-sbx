@@ -22,18 +22,21 @@ and mounts sbx's shared skills store read-only at omp's skills path.
 
 ## Install
 
+Nothing to install: `sbx` builds the kit straight from this repository.
+
 ```sh
-./build.sh                       # pin the omp version into the kit, smoke-test the build
-OMP_VERSION=latest ./build.sh   # newest release, with a release-cooldown check
+OMP_KIT='git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omp'
+OMLX_KIT='git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omlx-mixin'
 ```
 
-No PATH symlinks, no aliases: you call `sbx`.
+`ref` pins a release tag (or a commit). The first create builds the image
+locally and takes a few minutes; later creates reuse it.
 
 ## Usage
 
 ```sh
 cd ~/code/my-project
-sbx create ~/path/to/omp-sbx/kits/omp "$PWD"   # -> sandbox named omp-my-project
+sbx create "$OMP_KIT" "$PWD"   # -> sandbox named omp-my-project
 sbx shell omp-my-project
 ```
 
@@ -55,9 +58,9 @@ Three layers, all native:
 schemaVersion: "1"
 agent: omp
 kits:
-  - /Users/you/path/to/omp-sbx/kits/omp
+  - git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omp
   # uncomment to make oMLX the default in every new env on this machine
-  # - /Users/you/path/to/omp-sbx/kits/omlx-mixin
+  # - git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omlx-mixin
 ```
 
 ```sh
@@ -65,8 +68,8 @@ kits:
 schemaVersion: "1"
 name: omp-my-project
 kits:
-  - /Users/you/path/to/omp-sbx/kits/omp
-  - /Users/you/path/to/omp-sbx/kits/omlx-mixin
+  - git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omp
+  - git+https://github.com/fabian-dot-run/omp-sbx.git#ref=v0.1.0&dir=kits/omlx-mixin
 ```
 
 ```sh
@@ -104,7 +107,7 @@ Register once on the host, attach at create:
 
 ```sh
 sbx mcp add my-server --url http://127.0.0.1:8787/mcp --header "X-Foo: bar"
-sbx create --static-mcp my-server ~/path/to/omp-sbx/kits/omp "$PWD"
+sbx create --static-mcp my-server "$OMP_KIT" "$PWD"
 ```
 
 omp is not one of the agents sbx wires up natively, so `omp-init.sh` points it
@@ -112,7 +115,7 @@ at the sandbox's `MCP_GATEWAY_URL` through a generated plugin root. The gateway
 URL only resolves inside the sandbox, which is why that wiring lives in the
 entrypoint and not in a config file.
 
-### Local models on the host (oMLX)
+### Local models on the host (oMLX, macOS)
 
 The mixin is the switch: configured → the `omlx` provider is there; not
 configured → it isn't. No env variable gates it — `OMP_SBX_OMLX` died with the
@@ -127,8 +130,7 @@ sbx env apply . && sbx env run .
 Or attach it at create time:
 
 ```sh
-sbx create --kit kits/omlx-mixin --kit-arg omlx-mixin.port=8000 \
-           kits/omp "$PWD"
+sbx create --kit "$OMLX_KIT" --kit-arg omlx-mixin.port=8000 "$OMP_KIT" "$PWD"
 ```
 
 The mixin stages `/opt/omp-sbx/extensions/omlx-provider.ts`, which the
@@ -165,6 +167,16 @@ with a host-mounted `~/.omp` — **does not apply here**, because nothing mounts
 the host `~/.omp`. Verified: a v2 kit's `files/home/.omp/**` stages cleanly
 when the config dir is sandbox-local.
 
+## Development
+
+From a clone, use the kit directories directly instead of the Git references:
+
+```sh
+./build.sh                       # pin the omp version into the kit, smoke-test the build
+OMP_VERSION=latest ./build.sh   # newest release, with a release-cooldown check
+sbx create ./kits/omp "$PWD"
+```
+
 ## Testing
 
 ```sh
@@ -184,3 +196,7 @@ build.sh           pin the omp version + smoke-test the kit build
 test-kit.sh        static guards and real-sandbox checks
 docs/specs/        specs, in order of acceptance
 ```
+
+## License
+
+[MIT](LICENSE)
