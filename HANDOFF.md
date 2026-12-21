@@ -27,6 +27,16 @@ removed the reason for most of the code — and one of the two blockers.
 Earlier notes recorded blocker A on 0.49.1; the host was on **0.49.2** and it
 reproduces there. Not stale.
 
+**sbx v0.51+ changed blocker A:** mixing v1/v2 and v3 kits is now refused
+outright (and v1/v2 are deprecated in v0.57), so a v2 kit can no longer wipe
+mixin content — it cannot join at all.
+
+**sbx v0.56/v0.57 alignment:** `omp-init.sh` uses `$WORKSPACE_DIR` (set by
+sbx v0.56+) instead of parsing `/proc/mounts`, and no longer overrides
+`sbx run --workdir`. Base image `docker/sandbox-templates:shell-nightly` is
+still open: sbx v0.51 stopped refreshing `:shell`; candidates are
+`docker.io/sbx/shell-image` (Debian 13) or `dhi.io/sbx-templates:shell`.
+
 ## Changes since the launcher was removed
 
 - `kits/omp/omp.yaml` — added `com.docker.sandbox/agent-skills@1` at
@@ -50,11 +60,10 @@ recurring setting" lands. See `docs/specs/0001-minimal-native-scope/epic.md`.
 
 ## Open questions
 
-1. **Does the MCP gateway forward custom headers?** `sbx mcp add` registered
-   `goversbx-network` with `X-Goversbx-Sandbox-Name: <placeholder>` and create
-   accepted `--static-mcp`, but the placeholder→token substitution reaching the
-   goversbx daemon is **unverified**. This decides whether `goversbx-omp` can
-   be deleted outright, which would moot spec 0002's v3 port.
+1. ~~**Does the MCP gateway forward custom headers?**~~ Moot since sbx v0.56:
+   `sbx mcp add --sandbox-identity-headers` makes the gateway send
+   `X-SBX-Sandbox-ID` / `X-SBX-Sandbox-Name` natively. goversbx should key on
+   those instead of the `X-Goversbx-Sandbox-Name` placeholder.
 2. **Credentials per sandbox**: with no shared `~/.omp`, each sandbox re-auths
    unless `sbx secret` / `credential@1` wires the provider key. Only `github`
    is wired today.

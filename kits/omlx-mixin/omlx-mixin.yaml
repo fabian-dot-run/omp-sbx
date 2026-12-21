@@ -26,6 +26,9 @@ capabilities:
 
   # Only needed when oMLX has an API key configured:
   #   sbx secret set omlx
+  # oMLX is plain HTTP, and sbx v0.55+ injects host credentials over HTTPS
+  # only, so the key also needs (once, on the host):
+  #   sbx settings set secret.allowPlaintextHTTP localhost
   - type: com.docker.sandbox/credential@1
     optional: true
     description: oMLX API key, only needed if oMLX has one configured

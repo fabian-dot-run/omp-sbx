@@ -11,7 +11,7 @@
 #   TEST_SKIP_SANDBOX=1 ./test-kit.sh   static checks only - seconds, no build
 #   TEST_SKIP_OMLX=1 ./test-kit.sh  skip the oMLX mixin checks
 #
-# Needs a real `sbx` (v0.45+) with working virtualization, so it cannot run
+# Needs a real `sbx` (v0.56+) with working virtualization, so it cannot run
 # inside a sandbox that has no hypervisor access of its own.
 #
 # Checks continue past a failure - one run reports everything, not just the
@@ -157,9 +157,9 @@ log "${C_DIM}sbx $(sbx version 2>&1 | head -1)${C_RST}"
 log ""
 log "${C_BOLD}${C_CYAN}── static ──${C_RST}"
 
-# Blocker A, measured on sbx 0.49.2: a v2 kit in a composition wipes every v3
-# mixin's image content. Both kits here must stay v3, or the oMLX extension
-# silently vanishes again.
+# sbx v0.51+ refuses to combine v1/v2 kits with v3 kits, and v0.57 deprecates
+# v1/v2. Both kits here must stay v3, or the mixin can no longer be composed
+# with the workload.
 check "every kit in this repo is schemaVersion 3" bash -c '
   bad=""
   for d in '"$REPO_DIR"'/kits/*/; do
@@ -167,7 +167,7 @@ check "every kit in this repo is schemaVersion 3" bash -c '
     if [ -z "$f" ]; then echo "no descriptor in $d"; exit 1; fi
     grep -q "^schemaVersion: \"3\"" "$f" || bad="$bad $(basename "$d")"
   done
-  if [ -n "$bad" ]; then echo "v2 kit(s):$bad - a v2 kit wipes v3 mixin content"; exit 1; fi
+  if [ -n "$bad" ]; then echo "v2 kit(s):$bad - sbx refuses to mix them with v3 kits"; exit 1; fi
   echo "all v3"
 '
 
@@ -184,6 +184,17 @@ check "launchers stay deleted" bash -c '
     [ -e "'"$REPO_DIR"'/$f" ] && { echo "found $f - it was removed on purpose"; exit 1; }
   done
   echo "omp-sbx, omp-sbxenv, omp-sbx-mcp-import, sbx-preflight.sh all absent"
+'
+
+# Attaching the mixin kit is the oMLX opt-in - the mixin stages the extension,
+# the entrypoint loads it. The launcher-era OMP_SBX_OMLX env switch and the
+# .env that carried it must not come back. (Scoping to kits/ keeps this check's
+# own pattern from matching itself.)
+check "no env-var gate for oMLX" bash -c '
+  hits="$(grep -rn "OMP_SBX_OMLX\b" '"$REPO_DIR"'/kits 2>/dev/null || true)"
+  if [ -n "$hits" ]; then echo "$hits"; exit 1; fi
+  if [ -e "'"$REPO_DIR"'/.env" ]; then echo ".env is back - attaching the mixin kit is the opt-in"; exit 1; fi
+  echo "opt-in is kit attachment only"
 '
 
 # Skills come from sbx store, mounted read-only at omp skills path - the kit

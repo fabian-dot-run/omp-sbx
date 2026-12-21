@@ -15,7 +15,7 @@ and mounts sbx's shared skills store read-only at omp's skills path.
 
 ## Prerequisites
 
-- sbx v0.45+ (`sbx version`) with virtualization working — Apple Virtualization
+- sbx v0.56+ (`sbx version`) with virtualization working — Apple Virtualization
   on macOS, KVM on Linux.
 - `sbx login`, and a policy that lets the hosts you need through:
   `sbx policy set-default balanced`.
@@ -54,15 +54,19 @@ Three layers, all native:
 # ~/.sbxenv.yaml — user-level base, merged beneath every project file
 schemaVersion: "1"
 agent: omp
-kit: /Users/you/path/to/omp-sbx/kits/omp
+kits:
+  - /Users/you/path/to/omp-sbx/kits/omp
+  # uncomment to make oMLX the default in every new env on this machine
+  # - /Users/you/path/to/omp-sbx/kits/omlx-mixin
 ```
 
 ```sh
-# ./sbxenv.yaml — this project
+# ./sbxenv.yaml — this project; the mixin entry is what turns oMLX on
 schemaVersion: "1"
 name: omp-my-project
-env:
-  OMP_SBX_OMLX_PORT: "8000"
+kits:
+  - /Users/you/path/to/omp-sbx/kits/omp
+  - /Users/you/path/to/omp-sbx/kits/omlx-mixin
 ```
 
 ```sh
@@ -110,6 +114,18 @@ entrypoint and not in a config file.
 
 ### Local models on the host (oMLX)
 
+The mixin is the switch: configured → the `omlx` provider is there; not
+configured → it isn't. No env variable gates it — `OMP_SBX_OMLX` died with the
+launcher.
+
+Per project, declare it in `./sbxenv.yaml` (example above):
+
+```sh
+sbx env apply . && sbx env run .
+```
+
+Or attach it at create time:
+
 ```sh
 sbx create --kit kits/omlx-mixin --kit-arg omlx-mixin.port=8000 \
            kits/omp "$PWD"
@@ -117,7 +133,16 @@ sbx create --kit kits/omlx-mixin --kit-arg omlx-mixin.port=8000 \
 
 The mixin stages `/opt/omp-sbx/extensions/omlx-provider.ts`, which the
 entrypoint picks up as `--extension` without the workload knowing any mixin
-exists.
+exists. The port arrives as `OMP_SBX_OMLX_PORT` from the mixin's `port` arg —
+plumbing between mixin and extension, not a switch you touch.
+
+If oMLX has an API key (`sbx secret set omlx`): since sbx v0.55, host
+credentials are only injected into HTTPS requests, and oMLX is plain HTTP on
+the host. Allow plaintext injection for loopback targets once:
+
+```sh
+sbx settings set secret.allowPlaintextHTTP localhost
+```
 
 ### GitHub auth
 
@@ -130,11 +155,9 @@ the image sets the `gh` credential helper system-wide.
 
 ## Known limitations
 
-**A v2 kit in the same composition wipes every v3 mixin's image content.**
-Measured on sbx v0.49.2, not inferred: with a v2 kit attached,
-`/opt/omp-sbx/extensions/omlx-provider.ts` is gone while the v2 kit's own
-files land fine — `mixin composition is accepted in the schema but not yet
-applied by the runtime`. Both kits here are therefore v3, and
+**v1/v2 kits cannot join a v3 composition.** sbx v0.51+ refuses to mix kit
+formats, and v0.57 deprecates v1/v2. (On v0.49 a v2 kit was accepted but
+silently wiped every v3 mixin's image content.) Both kits here are v3, and
 `test-kit.sh` fails the build if either regresses to v2.
 
 The other historical blocker — a kit staging `files/home/.omp/**` colliding

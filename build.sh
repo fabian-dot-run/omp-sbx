@@ -101,7 +101,7 @@ OMP_VERSION="${OMP_VERSION:?could not determine OMP_VERSION}"
 
 if [ "$OMP_VERSION" != "$CURRENT_VERSION" ]; then
   echo ">> pinning kits/omp/omp.yaml to omp v${OMP_VERSION} (was v${CURRENT_VERSION})"
-  sed -i.bak "s/default: \"${CURRENT_VERSION}\"gene/default: \"${OMP_VERSION}\"/" "$KIT_YAML"
+  sed -i.bak "s/default: \"${CURRENT_VERSION}\"/default: \"${OMP_VERSION}\"/" "$KIT_YAML"
   rm -f "${KIT_YAML}.bak"
 else
   echo ">> kits/omp/omp.yaml already pinned to v${OMP_VERSION}"

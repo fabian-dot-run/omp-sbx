@@ -10,11 +10,10 @@
 set -euo pipefail
 
 # ── Workspace symlink ────────────────────────────────────────────────────────
-# sbx mounts the workspace at its own host path (e.g. /tmp/demoproj), read-
-# write. Everything else it mounts - the shared skills store, resolv.conf - is
-# read-only, so the rw host mount is the workspace. Present it at a stable
-# path so this entrypoint does not depend on where the workspace landed.
-WS="$(awk '$1 == "host" && $3 == "virtiofs" && $4 ~ /^rw/ {print $2; exit}' /proc/mounts)"
+# sbx mounts the workspace at its own host path (e.g. /tmp/demoproj) and
+# exports that path as WORKSPACE_DIR (sbx v0.56+). Present it at a stable path
+# so this entrypoint does not depend on where the workspace landed.
+WS="${WORKSPACE_DIR:-}"
 if [ -n "${WS:-}" ] && [ "$WS" != "/home/agent/workspace" ]; then
   rm -rf /home/agent/workspace
   ln -sfn "$WS" /home/agent/workspace
@@ -39,10 +38,16 @@ fi
 # ── Mixin extensions ─────────────────────────────────────────────────────────
 # A mixin that wants an omp extension drops a .ts file at this path via its
 # own overlay layers - the workload doesn't need to know what mixins exist.
-# NOTE: a v2 kit in the same composition wipes these files. See README.
+# A v1/v2 kit cannot join this composition at all: sbx v0.51+ refuses mixed
+# kit formats.
 for ext in /opt/omp-sbx/extensions/*.ts; do
   [ -f "$ext" ] && OMP_ARGS+=(--extension "$ext")
 done
 
-cd /home/agent/workspace
+# `sbx run --workdir` starts the agent in a subdirectory of the workspace;
+# keep that. Only move when launched outside the workspace (e.g. WORKDIR).
+case "$PWD" in
+  "${WS:-/home/agent/workspace}" | "${WS:-/home/agent/workspace}"/* | /home/agent/workspace | /home/agent/workspace/*) ;;
+  *) cd /home/agent/workspace ;;
+esac
 exec omp "${OMP_ARGS[@]}" "$@"
