@@ -2,8 +2,8 @@
 schemaVersion: "3"
 kind: workload
 displayName: OMP
-description: The omp coding agent (oh-my-pi) — runs inside a Docker sbx sandbox.
-sourceUrl: https://omp.sh
+description: The omp coding agent (oh-my-pi, https://omp.sh) — runs inside a Docker sbx sandbox.
+sourceUrl: https://github.com/fabian-dot-run/omp-sbx
 
 args:
   version:
@@ -44,6 +44,34 @@ capabilities:
           # Playwright browser downloads (agent-browser's Chromium)
           - cdn.playwright.dev:443
           - playwright.download.prss.microsoft.com:443
+
+  # Model provider keys, stored once on the host and shared by every sandbox
+  # instead of a per-sandbox `omp` login:
+  #   sbx secret set anthropic   /   sbx secret set openai
+  # OpenRouter has no built-in sbx service; use `sbx secret set-custom`.
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Anthropic API key for omp
+    config:
+      service: anthropic
+      phase: runtime
+      apiKey:
+        name: ANTHROPIC_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: api.anthropic.com, header: x-api-key, format: "%s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: OpenAI API key for omp
+    config:
+      service: openai
+      phase: runtime
+      apiKey:
+        name: OPENAI_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: api.openai.com, header: Authorization, format: "Bearer %s"}
 
   # `gh` CLI and `git push` over HTTPS. Store the token once on the host:
   #   sbx secret set github --command 'gh auth token'

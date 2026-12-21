@@ -36,32 +36,36 @@ ENV BUN_INSTALL=/home/agent/.bun
 ENV PATH="${BUN_INSTALL}/bin:${PATH}"
 
 # ── uv (Python package manager for the pi kernel) ───────────────────────────
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+RUN curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
 ENV PATH="/home/agent/.local/bin:${PATH}"
 
 # ── LSP servers ──────────────────────────────────────────────────────────────
-RUN npm install -g pyright typescript-language-server typescript bash-language-server
-RUN go install golang.org/x/tools/gopls@latest
+# Pinned like omp and bun; bump deliberately. gopls needs a newer Go than
+# Debian ships, which GOTOOLCHAIN=auto fetches at build time.
+RUN npm install -g pyright@1.1.414 typescript-language-server@6.1.0 \
+      typescript@7.1.2 bash-language-server@5.8.1
+RUN go install golang.org/x/tools/gopls@v0.25.0
 ENV PATH="/home/agent/go/bin:${PATH}"
 
 # ── agent-browser + Chromium (Playwright build) ──────────────────────────────
 # The omp `browser` tool cannot spawn its bundled Chromium in the microVM
-# (ENOEXEC), and Ubuntu's chromium-browser package is a snap stub that also
-# fails in containers. Playwright's Chromium is a real ARM64 build, and
+# (ENOEXEC), and distro chromium packages are snap stubs or lag behind.
+# Playwright's Chromium is a real build for both arm64 and amd64, and
 # agent-browser drives it through AGENT_BROWSER_EXECUTABLE_PATH.
-RUN npm install -g agent-browser
+RUN npm install -g agent-browser@0.45.1
 RUN npx playwright@1.61.1 install chromium
-# The glob resolves once the download above completes.
+# Playwright names the directory chrome-linux or chrome-linux64 depending on
+# arch and release; resolve whichever exists, and fail if none does.
 USER root
-RUN ln -sf /home/agent/.cache/ms-playwright/chromium-*/chrome-linux/chrome \
-           /usr/local/bin/chromium
+RUN chrome="$(ls -d /home/agent/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)" && \
+    test -x "$chrome" && ln -sf "$chrome" /usr/local/bin/chromium
 USER agent
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/chromium
 
 # ── omp prebuilt binary ──────────────────────────────────────────────────────
-# The `omp --version` smoke test creates /home/agent/.omp on the way out, so
-# delete it: omp-init.sh replaces that path with a symlink to the host mount,
-# and a real directory there gets the symlink nested inside it instead.
+# The `omp --version` smoke test leaves a root-free but half-initialised
+# /home/agent/.omp behind; drop it so the image's ~/.omp is created cleanly
+# (with the right owner) further down.
 ARG OMP_VERSION
 RUN ARCH="$(uname -m)" && \
     case "$ARCH" in \

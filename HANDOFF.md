@@ -64,15 +64,8 @@ recurring setting" lands. See `docs/specs/0001-minimal-native-scope/epic.md`.
    `sbx mcp add --sandbox-identity-headers` makes the gateway send
    `X-SBX-Sandbox-ID` / `X-SBX-Sandbox-Name` natively. goversbx should key on
    those instead of the `X-Goversbx-Sandbox-Name` placeholder.
-2. **Credentials per sandbox**: with no shared `~/.omp`, each sandbox re-auths
-   unless `sbx secret` / `credential@1` wires the provider key. Only `github`
-   is wired today.
+2. ~~**Credentials per sandbox**~~: `anthropic` and `openai` are now wired as
+   optional `credential@1` entries beside `github`; OpenRouter still needs
+   `sbx secret set-custom`.
 3. **CA refresh**: v0.49.2 fixed an eMudhra CA compromise — existing sandboxes
    carry stale trust anchors; recreate with `--pull always`.
-
-## Housekeeping done
-
-Wedged sandboxd (`delete runtime: context canceled`, sandboxes reporting 19–20 h
-age seconds after creation — skewed VM clock) fixed via `sbx daemon restart`,
-owner-approved. All probe sandboxes removed; host `~/.sbxenv.yaml` used only
-during probing and deleted again.

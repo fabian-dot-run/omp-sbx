@@ -146,11 +146,12 @@ verify_tls_trust() {
 log "${C_BOLD}omp-sbx kit tests${C_RST}"
 log "${C_DIM}repo ${REPO_DIR}${C_RST}"
 
-if ! command -v sbx >/dev/null 2>&1; then
-  log "${C_RED}sbx CLI not found - these tests drive a real sandbox.${C_RST}"
+if command -v sbx >/dev/null 2>&1; then
+  log "${C_DIM}sbx $(sbx version 2>&1 | head -1)${C_RST}"
+elif [ "${TEST_SKIP_SANDBOX:-0}" != "1" ]; then
+  log "${C_RED}sbx CLI not found - these tests drive a real sandbox (TEST_SKIP_SANDBOX=1 for static checks only).${C_RST}"
   exit 1
 fi
-log "${C_DIM}sbx $(sbx version 2>&1 | head -1)${C_RST}"
 
 # ── Static checks ────────────────────────────────────────────────────────────
 # These need no sandbox and no build, so they run on every invocation.

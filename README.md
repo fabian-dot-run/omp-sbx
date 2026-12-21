@@ -146,14 +146,33 @@ the host. Allow plaintext injection for loopback targets once:
 sbx settings set secret.allowPlaintextHTTP localhost
 ```
 
-### GitHub auth
+### Credentials
+
+Stored once on the host, injected by the sbx proxy — the real values never
+enter the sandbox:
 
 ```sh
-sbx secret set github --command 'gh auth token'
+sbx secret set github --command 'gh auth token'   # gh + git push over HTTPS
+sbx secret set anthropic                           # ANTHROPIC_API_KEY for omp
+sbx secret set openai                              # OPENAI_API_KEY for omp
 ```
 
-Injected as `GH_TOKEN` through the gateway for `api.github.com` / `github.com`;
-the image sets the `gh` credential helper system-wide.
+All three are optional. Without a provider key, log in from inside omp; that
+login lives in the sandbox's own `~/.omp`. OpenRouter has no built-in sbx
+service — register it with `sbx secret set-custom`. The image sets the `gh`
+credential helper system-wide.
+
+### Prebuilt images
+
+Every release tag also publishes signed multi-arch images, which skip the
+local build:
+
+```sh
+sbx create ghcr.io/fabian-dot-run/omp-sbx/omp:v0.1.0 "$PWD"
+```
+
+The mixin is `ghcr.io/fabian-dot-run/omp-sbx/omlx-mixin:<tag>`. Verify with
+`cosign verify --certificate-identity-regexp 'https://github.com/fabian-dot-run/omp-sbx/' --certificate-oidc-issuer https://token.actions.githubusercontent.com <image>`.
 
 ## Known limitations
 

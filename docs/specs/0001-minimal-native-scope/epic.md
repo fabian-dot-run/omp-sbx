@@ -130,11 +130,3 @@ image. The `--plugin-dir` stack trace was the same cause, not a second bug.
 Lesson recorded: a mount target inside the agent's config dir needs its parents
 owned by the agent **in the image**, or the agent cannot use that dir at all.
 
-## Blocked housekeeping
-
-`mcpprobe`, `mcpprobe2`, `skprobe`, `omp-tmp.*` are undeletable —
-`delete runtime: ... context canceled`, and they report 19–20 h age seconds
-after creation, i.e. **the sandbox VM clock is skewed**, which is also the
-likely cause of the canceled create/exec streams. Fix is `sbx daemon restart`,
-which stops your running `claude-goversbx` and `claude-lazyverein`.
-`sbx reset` would nuke everything — do not want.
