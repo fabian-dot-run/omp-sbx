@@ -115,7 +115,7 @@ expect_blocked() {
   local name="$1" host="$2"
   local out
   out="$(sbx exec "$name" -- bash -lc "curl -sv --max-time 8 'https://${host}' 2>&1" || true)"
-  if printf '%s' "$out" | grep -qi "blocked by network policy\|blocked by local rule\|blocked by org policy\|approval required for"; then
+  if grep -qi "blocked by network policy\|blocked by local rule\|blocked by org policy\|approval required for" <<<"$out"; then
     printf '%s' "$out"
     return 0
   fi
@@ -129,7 +129,7 @@ expect_not_blocked() {
   local name="$1" host="$2"
   local out
   out="$(sbx exec "$name" -- bash -lc "curl -sv --max-time 8 'http://${host}' 2>&1" || true)"
-  if printf '%s' "$out" | grep -qi "blocked by network policy\|blocked by local rule\|blocked by org policy"; then
+  if grep -qi "blocked by network policy\|blocked by local rule\|blocked by org policy" <<<"$out"; then
     printf 'network policy blocked this host (expected it to be allowed):\n%s' "$out"
     return 1
   fi
@@ -266,6 +266,7 @@ elif check_streaming "create workload sandbox" sbx create --name "$SANDBOX_1" "$
 
   # The config dir belongs to the sandbox now: a real directory in the image,
   # not a host bind. This is the check that fails if anyone remounts it.
+  # shellcheck disable=SC2088 # a label, not a path
   check "~/.omp is sandbox-local, not a host mount" in_sandbox "$SANDBOX_1" '
     if grep -q " /.omp \| /.omp$" /proc/mounts; then
       echo "~/.omp is mounted from the host:"; grep omp /proc/mounts; exit 1

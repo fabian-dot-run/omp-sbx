@@ -89,7 +89,7 @@ blocked_proxy=$(curl -sv --max-time 5 "https://${BLOCKED_HOST}" 2>&1) || true
 # back as a hard block - it comes back "Approval required for <host>", a 403
 # from the proxy itself rather than the origin. Both mean the request never
 # reached the domain unapproved, so both count as the policy being enforced.
-if echo "$blocked_proxy" | grep -qi "blocked by network policy\|approval required for"; then
+if grep -qi "blocked by network policy\|approval required for" <<<"$blocked_proxy"; then
   _pass "https://${BLOCKED_HOST} blocked by sbx network policy (permissions.network.allow enforced)"
 else
   http_status=$(echo "$blocked_proxy" | grep -oE "HTTP/[0-9.]+ [0-9]+" | tail -1) || true
@@ -107,7 +107,7 @@ _head "6a. Allowed domain reachable without proxy env (${ALLOWED_HOST})"
 allowed_direct=$(env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
   curl -sf --max-time 10 -o /dev/null -w "%{http_code}" "https://${ALLOWED_HOST}" 2>&1) || true
 
-if echo "$allowed_direct" | grep -qE "^[23][0-9][0-9]$"; then
+if grep -qE "^[23][0-9][0-9]$" <<<"$allowed_direct"; then
   _pass "https://${ALLOWED_HOST} reachable without proxy env (HTTP ${allowed_direct}) — network-level allow works"
 else
   _fail "https://${ALLOWED_HOST} unreachable without proxy env (got: '${allowed_direct}') — expected allowed domain to be reachable"
@@ -118,7 +118,7 @@ _head "6b. Non-allowed domain blocked without proxy env (${BLOCKED_HOST})"
 blocked_direct=$(env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
   curl -sv --max-time 5 "https://${BLOCKED_HOST}" 2>&1) || true
 
-if echo "$blocked_direct" | grep -qi "blocked by network policy\|approval required for"; then
+if grep -qi "blocked by network policy\|approval required for" <<<"$blocked_direct"; then
   _pass "https://${BLOCKED_HOST} blocked at network level without proxy env (policy enforced by sbx, not proxy config)"
 else
   http_status=$(echo "$blocked_direct" | grep -oE "HTTP/[0-9.]+ [0-9]+" | tail -1) || true

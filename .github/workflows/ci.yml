@@ -13,7 +13,7 @@ jobs:
   static:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: shellcheck
         run: shellcheck -S warning build.sh test-kit.sh kits/omp/omp-init.sh kits/omp/verify-tls-trust.sh
       - name: static guards
@@ -31,7 +31,7 @@ jobs:
       matrix:
         kit: [omp, omlx-mixin]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
