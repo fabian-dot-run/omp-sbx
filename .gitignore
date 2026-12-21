@@ -1,4 +1,6 @@
 .vscode/
 .history/
-*.code-workspace
 .env
+.idea/
+.claude/
+sbxenv.yaml

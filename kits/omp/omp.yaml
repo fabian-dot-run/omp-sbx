@@ -1,0 +1,108 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: workload
+displayName: OMP
+description: The omp coding agent (oh-my-pi, https://omp.sh) — runs inside a Docker sbx sandbox.
+sourceUrl: https://github.com/fabian-dot-run/omp-sbx
+
+args:
+  version:
+    default: "19.7.0"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    buildArg: OMP_VERSION
+
+provides: ["omp@${{ kit.args.version }}"]
+
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+
+  # Model providers, package registries, docs/context providers, and omp's
+  # own self-update/release channel. Add the hosts a new provider needs here.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - api.anthropic.com:443
+          - api.openai.com:443
+          - openrouter.ai:443
+          - "*.openrouter.ai:443"
+          - opencode.ai:443
+          - "*.opencode.ai:443"
+          # omp release downloads, self-update, and git over HTTPS
+          - github.com:443
+          - api.github.com:443
+          - "*.githubusercontent.com:443"
+          - raw.githubusercontent.com:443
+          # Package registries (npm, pip, cargo)
+          - registry.npmjs.org:443
+          - pypi.org:443
+          - files.pythonhosted.org:443
+          # Docs and context providers
+          - "*.context7.com:443"
+          - code.visualstudio.com:443
+          - "*.cloudflare.com:443"
+          # Playwright browser downloads (agent-browser's Chromium)
+          - cdn.playwright.dev:443
+          - playwright.download.prss.microsoft.com:443
+
+  # Model provider keys, stored once on the host and shared by every sandbox
+  # instead of a per-sandbox `omp` login:
+  #   sbx secret set anthropic   /   sbx secret set openai
+  # OpenRouter has no built-in sbx service; use `sbx secret set-custom`.
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Anthropic API key for omp
+    config:
+      service: anthropic
+      phase: runtime
+      apiKey:
+        name: ANTHROPIC_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: api.anthropic.com, header: x-api-key, format: "%s"}
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: OpenAI API key for omp
+    config:
+      service: openai
+      phase: runtime
+      apiKey:
+        name: OPENAI_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: api.openai.com, header: Authorization, format: "Bearer %s"}
+
+  # `gh` CLI and `git push` over HTTPS. Store the token once on the host:
+  #   sbx secret set github --command 'gh auth token'
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub access for gh and git push
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GH_TOKEN
+        proxyManaged: true
+        inject:
+          - {domain: api.github.com, header: Authorization, format: "Bearer %s"}
+          - {domain: github.com, scheme: basic, username: x-access-token}
+
+  # Without an explicit directory, agent-context@1 writes the profile as a
+  # sibling of wherever the raw workspace mount lands on the host - for a
+  # real project, that's the *parent* of the project directory, shared (and
+  # overwritten) across every sibling project. Pinning a sandbox-local
+  # directory avoids that collision.
+  # Skills come from sbx's own store, mounted read-only at omp's skills path:
+  #   sbx skills add <repo> --skill <name>   /   sbx skills import <dir>
+  # The kit ships no skills and copies none at startup. Read-only means each
+  # sandbox may still add its own skills beside the shared set.
+  - type: com.docker.sandbox/agent-skills@1
+    config:
+      path: /home/agent/.omp/agent/skills
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      filename: AGENTS.md
+      directory: /home/agent
+      contentFile: ./context.md
